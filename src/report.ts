@@ -1,0 +1,101 @@
+import type { Reason } from './score.ts';
+import type { Report } from './scan.ts';
+
+/**
+ * Terminal table, one row per vulnerable package, highest score first. Rows that meet
+ * --fail-on start with "!".
+ *
+ *     SCORE  PACKAGE               FIX      ADV  WHY
+ *   !   100  flatmap-stream@0.1.1  remove     3  malware (MAL-2025-20690)
+ *        31  lodash@4.17.20        4.17.21    4  HIGH +15; EPSS 0.21 (top 2.4%) +6; ...
+ */
+export function renderTable(report: Report): string {
+  const lines: string[] = [];
+  if (report.findings.length > 0) {
+    const rows = report.findings.map((f) => [
+      f.failing ? '!' : ' ',
+      String(f.score),
+      `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`,
+      f.fix ?? (f.malicious ? 'remove' : '-'),
+      String(f.advisories.length),
+      formatReasons(f.reasons),
+    ]);
+    const head = [' ', 'SCORE', 'PACKAGE', 'FIX', 'ADV', 'WHY'];
+    const width = (col: number) => Math.max(...[head, ...rows].map((r) => (r[col] ?? '').length));
+    const right = new Set([1, 4]);
+    const fmt = (r: string[]) =>
+      r
+        .map((cell, i) =>
+          i === r.length - 1 ? cell : right.has(i) ? cell.padStart(width(i)) : cell.padEnd(width(i)),
+        )
+        .join('  ');
+    lines.push(fmt(head), ...rows.map(fmt), '');
+  }
+  lines.push(summaryLine(report));
+  return lines.join('\n') + '\n';
+}
+
+export function summaryLine(report: Report): string {
+  const s = report.summary;
+  const policy = typeof report.failOn === 'number' ? `score >= ${report.failOn}` : report.failOn;
+  const parts = [
+    `${s.checked} package(s) checked`,
+    ...(s.notChecked > 0 ? [`${s.notChecked} not checked`] : []),
+    `${s.vulnerable} with advisories`,
+    `${s.failing} at --fail-on ${policy}`,
+  ];
+  return `${parts.join(', ')}: ${report.failed ? 'FAIL' : 'PASS'}`;
+}
+
+const CSV_HEADER = [
+  'score',
+  'failing',
+  'package',
+  'version',
+  'dev',
+  'malicious',
+  'kev',
+  'max_epss',
+  'severity',
+  'fix',
+  'advisories',
+  'reasons',
+];
+
+/** One row per vulnerable package; advisory ids and reasons are joined with "; ". */
+export function renderCsv(report: Report): string {
+  const rows = report.findings.map((f) => {
+    const epss = Math.max(-1, ...f.advisories.map((a) => a.epss?.epss ?? -1));
+    const severity = f.advisories.find((a) => a.severity)?.severity ?? '';
+    return [
+      f.score,
+      f.failing,
+      f.name,
+      f.version,
+      f.dev,
+      f.malicious,
+      f.kev,
+      epss < 0 ? '' : epss,
+      severity,
+      f.fix ?? '',
+      f.advisories.map((a) => a.id).join('; '),
+      formatReasons(f.reasons),
+    ].map((v) => csvCell(String(v)));
+  });
+  return [CSV_HEADER, ...rows].map((r) => r.join(',')).join('\r\n') + '\r\n';
+}
+
+function formatReasons(reasons: readonly Reason[]): string {
+  return reasons
+    .map((r) => (r.points === 0 ? r.text : `${r.text} ${r.points > 0 ? '+' : ''}${r.points}`))
+    .join('; ');
+}
+
+/**
+ * Quote when needed. A leading =, +, - or @ is prefixed with ' so a spreadsheet does not
+ * run it as a formula: package names and advisory text come from outside.
+ */
+function csvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+}

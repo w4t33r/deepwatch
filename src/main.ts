@@ -1,0 +1,152 @@
+import { writeFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+
+import { InputError, ServiceError } from './errors.ts';
+import type { HttpOptions } from './http.ts';
+import { loadIntel } from './intel/cache.ts';
+import { renderCsv, renderTable, summaryLine } from './report.ts';
+import { scan } from './scan.ts';
+import { parseFailOn } from './score.ts';
+
+/** Exit codes: the CI contract. */
+export const EXIT = { pass: 0, fail: 1, error: 2 } as const;
+
+export interface Io {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+}
+
+/** Overrides for tests: network stand-ins and fixed time. */
+export interface Deps {
+  http?: HttpOptions;
+  kevUrls?: string[];
+  epssBaseUrl?: string;
+  now?: () => Date;
+}
+
+export const USAGE = `Usage:
+  deepwatch scan [lockfile] [options]   check a lockfile (default: package-lock.json)
+  deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
+
+Options for scan:
+  --fail-on <policy>   exit 1 when a finding meets it: none | malware | kev | 1-100
+                       (a score threshold). Default: kev (KEV or malware)
+  --json <file>        write the full report as JSON; "-" prints it to stdout
+  --csv <file>         write one row per vulnerable package as CSV
+  --offline            take KEV and EPSS from the cache only (OSV is still queried)
+  --cache-dir <dir>    KEV/EPSS cache folder. Default: .deepwatch-cache
+  --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
+
+Exit codes: 0 pass, 1 findings at --fail-on, 2 error (no verdict).
+`;
+
+const DEFAULT_CACHE = '.deepwatch-cache';
+
+export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Promise<number> {
+  const [command, ...rest] = argv;
+  try {
+    switch (command) {
+      case 'scan':
+        return await runScan(rest, io, deps);
+      case 'update':
+        return await runUpdate(rest, io, deps);
+      case undefined:
+      case 'help':
+      case '--help':
+      case '-h':
+        io.stdout(USAGE);
+        return command === undefined ? EXIT.error : EXIT.pass;
+      default:
+        io.stderr(`deepwatch: unknown command "${command}"\n\n${USAGE}`);
+        return EXIT.error;
+    }
+  } catch (err) {
+    if (isUsageError(err)) {
+      io.stderr(`deepwatch: ${(err as Error).message}\n\n${USAGE}`);
+    } else if (err instanceof InputError || err instanceof ServiceError) {
+      io.stderr(`deepwatch: ${err.message}\n`);
+    } else {
+      io.stderr(`deepwatch: unexpected error: ${(err as Error).stack ?? String(err)}\n`);
+    }
+    return EXIT.error;
+  }
+}
+
+async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: [...args],
+    allowPositionals: true,
+    options: {
+      'fail-on': { type: 'string', default: 'kev' },
+      json: { type: 'string' },
+      csv: { type: 'string' },
+      offline: { type: 'boolean', default: false },
+      'cache-dir': { type: 'string', default: DEFAULT_CACHE },
+      'osv-url': { type: 'string' },
+    },
+  });
+  if (positionals.length > 1) throw new InputError('scan takes one lockfile');
+
+  const report = await scan({
+    lockfile: positionals[0] ?? 'package-lock.json',
+    failOn: parseFailOn(values['fail-on']),
+    cacheDir: values['cache-dir'],
+    offline: values.offline,
+    ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
+    ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
+    ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
+    ...(deps.http && { http: deps.http }),
+    ...(deps.now && { now: deps.now }),
+  });
+
+  for (const w of report.warnings) io.stderr(`warning: ${w}\n`);
+  const json = `${JSON.stringify(report, null, 2)}\n`;
+  if (values.json === '-') {
+    io.stdout(json);
+    io.stderr(`${summaryLine(report)}\n`);
+  } else {
+    io.stdout(renderTable(report));
+    if (values.json) await writeOutput(values.json, json);
+  }
+  if (values.csv) await writeOutput(values.csv, renderCsv(report));
+  return report.failed ? EXIT.fail : EXIT.pass;
+}
+
+async function runUpdate(args: readonly string[], io: Io, deps: Deps): Promise<number> {
+  const { values } = parseArgs({
+    args: [...args],
+    options: { 'cache-dir': { type: 'string', default: DEFAULT_CACHE } },
+  });
+  const intel = await loadIntel(new Set(), {
+    cacheDir: values['cache-dir'],
+    force: true,
+    ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
+    ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
+    ...(deps.http && { http: deps.http }),
+    ...(deps.now && { now: deps.now }),
+  });
+  for (const w of intel.warnings) io.stderr(`warning: ${w}\n`);
+  if (!intel.downloaded.kev || !intel.downloaded.epss) {
+    io.stderr('deepwatch: update failed: the cache was not refreshed\n');
+    return EXIT.error;
+  }
+  const past = intel.epssPast ? `, trend from ${intel.epssPast.scoreDate}` : ', no trend data';
+  io.stdout(
+    `KEV ${intel.kev.version} (${intel.kev.entries.size} CVEs), ` +
+      `EPSS ${intel.epss.scoreDate} (${intel.epss.rows} CVEs${past}) -> ${values['cache-dir']}\n`,
+  );
+  return EXIT.pass;
+}
+
+async function writeOutput(path: string, text: string): Promise<void> {
+  try {
+    await writeFile(path, text);
+  } catch (err) {
+    throw new InputError(`cannot write ${path}: ${(err as Error).message}`);
+  }
+}
+
+function isUsageError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS');
+}

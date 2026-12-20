@@ -1,0 +1,219 @@
+import { fixedVersions } from './advisories/osv.ts';
+import type { Advisory, GhsaSeverity } from './advisories/types.ts';
+import { InputError } from './errors.ts';
+import type { Intel } from './intel/cache.ts';
+import { enrichCve, type CveIntel } from './intel/enrich.ts';
+import { compareVersions, nearestFix } from './semver.ts';
+import type { LockedPackage } from './types.ts';
+
+/** One line of "why": what was seen and how many points it added (negative: removed). */
+export interface Reason {
+  text: string;
+  points: number;
+}
+
+export interface ScoredAdvisory {
+  id: string;
+  summary?: string;
+  severity?: GhsaSeverity;
+  cves: string[];
+  malicious: boolean;
+  /** Lowest version above the installed one that fixes this advisory. */
+  fix?: string;
+  /** Strongest KEV/EPSS signal among the advisory's CVEs. */
+  kev?: CveIntel['kev'];
+  epss?: CveIntel['epss'];
+  epssDelta30d?: number;
+  score: number;
+  reasons: Reason[];
+}
+
+export interface Finding {
+  name: string;
+  version: string;
+  dev: boolean;
+  paths: string[];
+  /** The highest advisory score; 0..100. */
+  score: number;
+  /** Reasons of the highest-scoring advisory. */
+  reasons: Reason[];
+  malicious: boolean;
+  kev: boolean;
+  /** One version that fixes every advisory, if each has a fix. */
+  fix?: string;
+  failing: boolean;
+  advisories: ScoredAdvisory[];
+}
+
+export type FailOn = 'none' | 'malware' | 'kev' | number;
+
+/** `--fail-on`: none | malware | kev | a score from 1 to 100. */
+export function parseFailOn(value: string): FailOn {
+  if (value === 'none' || value === 'malware' || value === 'kev') return value;
+  if (/^\d+$/.test(value)) {
+    const n = Number(value);
+    if (n >= 1 && n <= 100) return n;
+  }
+  throw new InputError(`--fail-on must be none, malware, kev or a score 1-100, got "${value}"`);
+}
+
+export function isFailing(f: Pick<Finding, 'malicious' | 'kev' | 'score'>, failOn: FailOn): boolean {
+  if (failOn === 'none') return false;
+  if (failOn === 'malware') return f.malicious;
+  if (failOn === 'kev') return f.malicious || f.kev;
+  return f.score >= failOn;
+}
+
+const SEVERITY_POINTS: Record<GhsaSeverity, number> = {
+  CRITICAL: 20,
+  HIGH: 15,
+  MODERATE: 8,
+  LOW: 3,
+};
+const KEV_POINTS = 50;
+const RANSOMWARE_POINTS = 10;
+const EPSS_MAX_POINTS = 30;
+const EPSS_RISING_DELTA = 0.05;
+const EPSS_RISING_POINTS = 5;
+
+/**
+ * Score one advisory for one installed package. Every point comes with a reason.
+ *
+ * Malware is 100 regardless of anything else, dev-only included: `npm ci` installs dev
+ * dependencies in CI and runs their scripts there. For ordinary vulnerabilities a
+ * dev-only package loses half its points, since it does not ship to production.
+ */
+export function scoreAdvisory(
+  adv: Advisory,
+  pkg: Pick<LockedPackage, 'name' | 'version' | 'dev'>,
+  intel: Intel | undefined,
+): ScoredAdvisory {
+  const out: ScoredAdvisory = {
+    id: adv.id,
+    cves: adv.cves,
+    malicious: adv.malicious,
+    score: 0,
+    reasons: [],
+  };
+  if (adv.summary !== undefined) out.summary = adv.summary;
+  if (adv.severity !== undefined) out.severity = adv.severity;
+  const fix = nearestFix(pkg.version, fixedVersions(adv, pkg.name));
+  if (fix !== undefined) out.fix = fix;
+
+  if (adv.malicious) {
+    out.score = 100;
+    out.reasons.push({ text: `malware (${adv.id})`, points: 100 });
+    return out;
+  }
+
+  const signals = intel ? adv.cves.map((cve) => enrichCve(cve, intel)) : [];
+  const kev = signals.find((s) => s.kev?.knownRansomware)?.kev ?? signals.find((s) => s.kev)?.kev;
+  const epss = signals
+    .filter((s) => s.epss !== undefined)
+    .sort((a, b) => (b.epss?.epss ?? 0) - (a.epss?.epss ?? 0))[0];
+
+  const reasons: Reason[] = [];
+  if (kev) {
+    out.kev = kev;
+    reasons.push({ text: `in CISA KEV since ${kev.dateAdded}`, points: KEV_POINTS });
+    if (kev.knownRansomware) {
+      reasons.push({ text: 'used in ransomware campaigns', points: RANSOMWARE_POINTS });
+    }
+  }
+  if (epss?.epss) {
+    out.epss = epss.epss;
+    const top = Math.max(0.1, (1 - epss.epss.percentile) * 100);
+    reasons.push({
+      text: `EPSS ${epss.epss.epss.toFixed(2)} (top ${formatPercent(top)})`,
+      points: Math.round(epss.epss.epss * EPSS_MAX_POINTS),
+    });
+    if (epss.epssDelta30d !== undefined) {
+      out.epssDelta30d = epss.epssDelta30d;
+      if (epss.epssDelta30d >= EPSS_RISING_DELTA) {
+        reasons.push({
+          text: `EPSS +${epss.epssDelta30d.toFixed(2)} in 30 days`,
+          points: EPSS_RISING_POINTS,
+        });
+      }
+    }
+  } else {
+    const text =
+      adv.cves.length === 0 ? 'no CVE: no KEV/EPSS data' : intel ? 'no EPSS score' : 'no KEV/EPSS data';
+    reasons.push({ text, points: 0 });
+  }
+  if (adv.severity) {
+    reasons.push({ text: adv.severity, points: SEVERITY_POINTS[adv.severity] });
+  } else {
+    reasons.push({ text: 'no severity data', points: 0 });
+  }
+
+  let score = reasons.reduce((sum, r) => sum + r.points, 0);
+  if (pkg.dev && score > 0) {
+    const cut = Math.ceil(score / 2);
+    reasons.push({ text: 'dev-only dependency', points: -cut });
+    score -= cut;
+  }
+  out.score = Math.min(100, Math.max(0, score));
+  out.reasons = reasons;
+  return out;
+}
+
+/** Score every package that has advisories; highest score first. */
+export function buildFindings(
+  pkgs: readonly LockedPackage[],
+  byPackage: ReadonlyMap<string, readonly string[]>,
+  advisories: ReadonlyMap<string, Advisory>,
+  intel: Intel | undefined,
+  failOn: FailOn,
+): Finding[] {
+  const findings: Finding[] = [];
+  for (const pkg of pkgs) {
+    const ids = byPackage.get(`${pkg.name}@${pkg.version}`);
+    if (!ids) continue;
+    const scored = ids
+      .map((id) => advisories.get(id))
+      .filter((a): a is Advisory => a !== undefined)
+      .map((a) => scoreAdvisory(a, pkg, intel))
+      .sort((a, b) => b.score - a.score || compare(a.id, b.id));
+    const top = scored[0];
+    if (!top) continue;
+
+    const finding: Finding = {
+      name: pkg.name,
+      version: pkg.version,
+      dev: pkg.dev,
+      paths: pkg.paths,
+      score: top.score,
+      reasons: top.reasons,
+      malicious: scored.some((a) => a.malicious),
+      kev: scored.some((a) => a.kev !== undefined),
+      failing: false,
+      advisories: scored,
+    };
+    const fix = fixForAll(scored);
+    if (fix !== undefined) finding.fix = fix;
+    finding.failing = isFailing(finding, failOn);
+    findings.push(finding);
+  }
+  return findings.sort(
+    (a, b) => b.score - a.score || compare(a.name, b.name) || compare(a.version, b.version),
+  );
+}
+
+/** The highest of the per-advisory fixes, if every advisory has one (malware never does). */
+function fixForAll(scored: readonly ScoredAdvisory[]): string | undefined {
+  let best: string | undefined;
+  for (const a of scored) {
+    if (a.fix === undefined) return undefined;
+    if (best === undefined || (compareVersions(a.fix, best) ?? 0) > 0) best = a.fix;
+  }
+  return best;
+}
+
+function formatPercent(p: number): string {
+  return p >= 10 ? `${Math.round(p)}%` : `${Number(p.toPrecision(2))}%`;
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}

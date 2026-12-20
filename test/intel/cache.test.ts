@@ -83,6 +83,7 @@ describe('loadIntel', () => {
       assert.ok(existsSync(join(dir, f)), f);
     }
     assert.deepEqual(intel.warnings, []);
+    assert.deepEqual(intel.downloaded, { kev: true, epss: true });
     assert.equal(intel.fetchedAt.kev, T0.toISOString());
     assert.equal(intel.epss.scoreDate, '2026-12-20');
     assert.equal(intel.epssPast?.scoreDate, '2026-11-20');
@@ -103,6 +104,7 @@ describe('loadIntel', () => {
     const { fetch, calls } = down();
     const intel = await loadIntel(CVES, opts(dir, fetch, { now: at(23) }));
     assert.equal(calls.length, 0);
+    assert.deepEqual(intel.downloaded, { kev: false, epss: false });
     assert.deepEqual(intel.warnings, []);
     assert.ok(intel.kev.entries.has('CVE-2021-44228'));
   });
@@ -154,6 +156,7 @@ describe('loadIntel', () => {
       const dir = await warmCache();
       const intel = await loadIntel(CVES, opts(dir, down().fetch, { now: at(48) }));
       assert.equal(intel.warnings.filter((w) => w.includes('download failed')).length, 2);
+      assert.deepEqual(intel.downloaded, { kev: false, epss: false });
       assert.equal(intel.fetchedAt.kev, T0.toISOString());
       assert.ok(intel.kev.entries.size > 0);
     });

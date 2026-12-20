@@ -29,6 +29,8 @@ export interface Intel {
   epssPast?: EpssTable;
   /** When each source was downloaded (ISO). */
   fetchedAt: { kev: string; epss: string };
+  /** Which sources this call downloaded (false: served from the cache). */
+  downloaded: { kev: boolean; epss: boolean };
   /** Non-fatal problems: stale cache used, trend unavailable. Goes into the report. */
   warnings: string[];
 }
@@ -125,6 +127,7 @@ export async function loadIntel(cves: ReadonlySet<string>, opts: IntelOptions): 
     kev: parseKev(decode(kev.value)),
     epss: parseEpssCsv(gunzipText(epssFiles.current), cves),
     fetchedAt: { kev: meta.kev?.fetchedAt ?? 'unknown', epss: meta.epss?.fetchedAt ?? 'unknown' },
+    downloaded: { kev: kev.downloaded, epss: epss.downloaded },
     warnings,
   };
   if (epssFiles.past) intel.epssPast = parseEpssCsv(gunzipText(epssFiles.past), cves);

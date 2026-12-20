@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+
+import { ServiceError } from '../../src/errors.ts';
+import { checkRegistry, tarballUrl, type RegistryOptions } from '../../src/registry/registry.ts';
+import type { LockedPackage } from '../../src/types.ts';
+import { fakeFetch, type Call, type Reply } from '../helpers/fake-fetch.ts';
+
+const NOW = new Date('2026-12-20T12:00:00Z');
+const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toUTCString();
+const NPM = 'https://registry.npmjs.org';
+
+const pkg = (name: string, version: string, resolved?: string): LockedPackage => ({
+  name,
+  version,
+  source: 'registry',
+  paths: [`node_modules/${name}`],
+  dev: false,
+  optional: false,
+  hasInstallScript: false,
+  ...(resolved && { resolved }),
+});
+
+/** A takeover-shaped release: 1.0.1 adds a postinstall, drops provenance and grows x18. */
+const corgi = {
+  name: 'victim',
+  versions: {
+    '0.9.0': { version: '0.9.0', dist: { unpackedSize: 30_000 } },
+    '1.0.0': {
+      version: '1.0.0',
+      dist: { unpackedSize: 40_000, attestations: { url: 'x', provenance: { predicateType: 'slsa' } } },
+    },
+    '1.0.1': { version: '1.0.1', hasInstallScript: true, dist: { unpackedSize: 720_000 } },
+    '2.0.0': { version: '2.0.0', dist: { unpackedSize: 50_000 } },
+  },
+};
+const full = {
+  name: 'victim',
+  maintainers: [{ name: 'someone', email: 'someone@example.com' }],
+  time: { '1.0.1': new Date(NOW.getTime() - 3 * 3_600_000).toISOString() },
+};
+const single = {
+  name: 'victim',
+  version: '1.0.1',
+  _npmUser: { name: 'someone', email: 'someone@example.com' },
+  scripts: { test: 'jest', postinstall: 'node setup.js' },
+};
+
+function registry(uploadedHoursAgo: number, override: (c: Call) => Reply | undefined = () => undefined) {
+  return fakeFetch((call) => {
+    const special = override(call);
+    if (special) return special;
+    if (call.method === 'HEAD') return { headers: { 'last-modified': hoursAgo(uploadedHoursAgo) } };
+    if (call.url === `${NPM}/victim/1.0.1`) return { body: single };
+    if (call.url === `${NPM}/victim`) {
+      return { body: call.accept?.startsWith('application/vnd.npm.install-v1+json') ? corgi : full };
+    }
+    return { status: 404 };
+  });
+}
+
+const dirs: string[] = [];
+after(async () => {
+  for (const d of dirs) await rm(d, { recursive: true, force: true });
+});
+async function options(fetch: typeof globalThis.fetch, cacheDir?: string): Promise<RegistryOptions> {
+  const dir = cacheDir ?? (await mkdtemp(join(tmpdir(), 'deepwatch-reg-')));
+  dirs.push(dir);
+  return { cacheDir: dir, now: NOW, http: { fetch, attempts: 1, backoffMs: 0 } };
+}
+
+describe('checkRegistry', () => {
+  it('collects the facts of a takeover-shaped release', async () => {
+    const { fetch, calls } = registry(3);
+    const { facts, warnings } = await checkRegistry([pkg('victim', '1.0.1')], await options(fetch));
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(facts.get('victim@1.0.1'), {
+      uploadedAt: new Date(hoursAgo(3)).toISOString(),
+      publishedAt: full.time['1.0.1'],
+      current: { version: '1.0.1', hasInstallScript: true, provenance: false, unpackedSize: 720_000 },
+      previous: { version: '1.0.0', hasInstallScript: false, provenance: true, unpackedSize: 40_000 },
+      newScripts: { postinstall: 'node setup.js' },
+    });
+    assert.deepEqual(
+      calls.map((c) => `${c.method} ${c.url}`),
+      [
+        `HEAD ${NPM}/victim/-/victim-1.0.1.tgz`,
+        `GET ${NPM}/victim`,
+        `GET ${NPM}/victim/1.0.1`,
+        `GET ${NPM}/victim`,
+      ],
+    );
+    assert.match(calls[1]?.accept ?? '', /^application\/vnd\.npm\.install-v1\+json/, 'abbreviated metadata');
+  });
+
+  it('keeps no personal data in the cache', async () => {
+    const opts = await options(registry(3).fetch);
+    await checkRegistry([pkg('victim', '1.0.1')], opts);
+    const { readFile } = await import('node:fs/promises');
+    const cache = await readFile(join(opts.cacheDir, 'registry.json'), 'utf8');
+    assert.doesNotMatch(cache, /someone|example\.com|maintainers|_npmUser/);
+  });
+
+  it('skips the exact publish time outside the cooldown', async () => {
+    const { fetch, calls } = registry(24 * 10);
+    const { facts } = await checkRegistry([pkg('victim', '1.0.1')], await options(fetch));
+    assert.equal(facts.get('victim@1.0.1')?.publishedAt, undefined);
+    assert.equal(calls.filter((c) => c.url === `${NPM}/victim`).length, 1, 'corgi only');
+  });
+
+  it('stops after one HEAD for an old tarball, and serves it from the cache next time', async () => {
+    const first = registry(24 * 400);
+    const opts = await options(first.fetch);
+    const r1 = await checkRegistry([pkg('victim', '1.0.1')], opts);
+    assert.equal(r1.facts.get('victim@1.0.1')?.old, true);
+    assert.equal(first.calls.length, 1);
+
+    const second = fakeFetch(() => new TypeError('no network expected'));
+    const r2 = await checkRegistry([pkg('victim', '1.0.1')], await options(second.fetch, opts.cacheDir));
+    assert.equal(r2.facts.get('victim@1.0.1')?.old, true);
+    assert.equal(second.calls.length, 0);
+  });
+
+  it('flags a version removed from npmjs, and re-checks it every run', async () => {
+    const { fetch, calls } = registry(1, (c) => (c.method === 'HEAD' ? { status: 404 } : undefined));
+    const opts = await options(fetch);
+    const r = await checkRegistry([pkg('victim', '1.0.1')], opts);
+    assert.deepEqual(r.facts.get('victim@1.0.1'), { removed: true });
+    await checkRegistry([pkg('victim', '1.0.1')], opts);
+    assert.equal(calls.length, 2);
+  });
+
+  it('flags a version missing from the packument as removed', async () => {
+    const { fetch } = registry(1);
+    const { facts } = await checkRegistry([pkg('victim', '1.0.2')], await options(fetch));
+    assert.equal(facts.get('victim@1.0.2')?.removed, true);
+  });
+
+  it('asks the registry the package came from, and warns instead of flagging there', async () => {
+    const base = 'https://npm.example.internal/repository/npm';
+    const resolved = `${base}/@corp/lib/-/lib-1.0.0.tgz`;
+    const { fetch, calls } = fakeFetch((c) =>
+      c.method === 'HEAD' ? { headers: { 'last-modified': hoursAgo(1) } } : { status: 401 },
+    );
+    const { facts, warnings } = await checkRegistry(
+      [pkg('@corp/lib', '1.0.0', resolved), pkg('@corp/gone', '1.0.0', `${base}/@corp/gone/-/gone-1.0.0.tgz`)],
+      await options(fetch),
+    );
+    assert.ok(calls.some((c) => c.url === `${base}/@corp%2Flib`));
+    assert.equal(facts.size, 0);
+    assert.deepEqual(warnings, [
+      'registry check skipped for 2 package(s), registry answered HTTP 401: @corp/lib@1.0.0, @corp/gone@1.0.0',
+    ]);
+  });
+
+  it('reports no access and not-found as warnings', async () => {
+    const base = 'https://npm.example.internal';
+    const { fetch } = fakeFetch((c) => ({ status: c.url.includes('secret') ? 403 : 404 }));
+    const { warnings } = await checkRegistry(
+      [
+        pkg('secret', '1.0.0', `${base}/secret/-/secret-1.0.0.tgz`),
+        pkg('missing', '1.0.0', `${base}/missing/-/missing-1.0.0.tgz`),
+      ],
+      await options(fetch),
+    );
+    assert.deepEqual(warnings.sort(), [
+      'registry check skipped for 1 package(s), no access (private registry?): secret@1.0.0',
+      'registry check skipped for 1 package(s), not found on their registry: missing@1.0.0',
+    ]);
+  });
+
+  it('fails with ServiceError when the registry is down', async () => {
+    const { fetch } = fakeFetch(() => ({ status: 503 }));
+    await assert.rejects(checkRegistry([pkg('victim', '1.0.1')], await options(fetch)), ServiceError);
+  });
+
+  it('ignores packages that are not from a registry', async () => {
+    const { fetch, calls } = registry(1);
+    const git = { ...pkg('from-git', '1.0.0'), source: 'git' as const };
+    await checkRegistry([git], await options(fetch));
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe('tarballUrl', () => {
+  it('builds the npmjs URL when the lockfile has none, scoped names included', () => {
+    assert.equal(tarballUrl(pkg('@s/n', '1.2.3')), `${NPM}/@s/n/-/n-1.2.3.tgz`);
+  });
+});

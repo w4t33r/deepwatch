@@ -33,10 +33,14 @@ export interface Finding {
   version: string;
   dev: boolean;
   paths: string[];
-  /** The highest advisory score; 0..100. */
+  /** max(highest advisory score, hijack score); 0..100. */
   score: number;
-  /** Reasons of the highest-scoring advisory. */
+  /** Reasons of the highest-scoring advisory; empty without advisories. */
   reasons: Reason[];
+  /** Registry hijack signals (new install script, fresh release, ...). */
+  signals: Reason[];
+  /** Sum of the signal points, capped at 100. */
+  hijackScore: number;
   malicious: boolean;
   kev: boolean;
   /** One version that fixes every advisory, if each has a fix. */
@@ -45,22 +49,31 @@ export interface Finding {
   advisories: ScoredAdvisory[];
 }
 
-export type FailOn = 'none' | 'malware' | 'kev' | number;
+export type FailOn = 'none' | 'malware' | 'kev' | 'suspect' | number;
 
-/** `--fail-on`: none | malware | kev | a score from 1 to 100. */
+/** Hijack score at which `--fail-on suspect` fails: two strong signals, or a removal. */
+export const SUSPECT_THRESHOLD = 50;
+
+/** `--fail-on`: none | malware | kev | suspect | a score from 1 to 100. */
 export function parseFailOn(value: string): FailOn {
-  if (value === 'none' || value === 'malware' || value === 'kev') return value;
+  if (value === 'none' || value === 'malware' || value === 'kev' || value === 'suspect') return value;
   if (/^\d+$/.test(value)) {
     const n = Number(value);
     if (n >= 1 && n <= 100) return n;
   }
-  throw new InputError(`--fail-on must be none, malware, kev or a score 1-100, got "${value}"`);
+  throw new InputError(
+    `--fail-on must be none, malware, kev, suspect or a score 1-100, got "${value}"`,
+  );
 }
 
-export function isFailing(f: Pick<Finding, 'malicious' | 'kev' | 'score'>, failOn: FailOn): boolean {
+export function isFailing(
+  f: Pick<Finding, 'malicious' | 'kev' | 'score' | 'hijackScore'>,
+  failOn: FailOn,
+): boolean {
   if (failOn === 'none') return false;
   if (failOn === 'malware') return f.malicious;
   if (failOn === 'kev') return f.malicious || f.kev;
+  if (failOn === 'suspect') return f.malicious || f.kev || f.hijackScore >= SUSPECT_THRESHOLD;
   return f.score >= failOn;
 }
 
@@ -163,39 +176,46 @@ export function scoreAdvisory(
   return out;
 }
 
-/** Score every package that has advisories; highest score first. */
+/**
+ * Score every package that has advisories or hijack signals; highest score first.
+ * `signals` maps `name@version` to its registry signals.
+ */
 export function buildFindings(
   pkgs: readonly LockedPackage[],
   byPackage: ReadonlyMap<string, readonly string[]>,
   advisories: ReadonlyMap<string, Advisory>,
   intel: Intel | undefined,
   failOn: FailOn,
+  signals: ReadonlyMap<string, readonly Reason[]> = new Map(),
 ): Finding[] {
   const findings: Finding[] = [];
   for (const pkg of pkgs) {
-    const ids = byPackage.get(`${pkg.name}@${pkg.version}`);
-    if (!ids) continue;
-    const scored = ids
-      .map((id) => advisories.get(id))
+    const id = `${pkg.name}@${pkg.version}`;
+    const scored = (byPackage.get(id) ?? [])
+      .map((advId) => advisories.get(advId))
       .filter((a): a is Advisory => a !== undefined)
       .map((a) => scoreAdvisory(a, pkg, intel))
       .sort((a, b) => b.score - a.score || compare(a.id, b.id));
+    const pkgSignals = [...(signals.get(id) ?? [])];
     const top = scored[0];
-    if (!top) continue;
+    if (!top && pkgSignals.length === 0) continue;
 
+    const hijackScore = Math.min(100, pkgSignals.reduce((sum, s) => sum + s.points, 0));
     const finding: Finding = {
       name: pkg.name,
       version: pkg.version,
       dev: pkg.dev,
       paths: pkg.paths,
-      score: top.score,
-      reasons: top.reasons,
+      score: Math.max(top?.score ?? 0, hijackScore),
+      reasons: top?.reasons ?? [],
+      signals: pkgSignals,
+      hijackScore,
       malicious: scored.some((a) => a.malicious),
       kev: scored.some((a) => a.kev !== undefined),
       failing: false,
       advisories: scored,
     };
-    const fix = fixForAll(scored);
+    const fix = scored.length > 0 ? fixForAll(scored) : undefined;
     if (fix !== undefined) finding.fix = fix;
     finding.failing = isFailing(finding, failOn);
     findings.push(finding);

@@ -29,12 +29,18 @@ export const USAGE = `Usage:
   deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
 
 Options for scan:
-  --fail-on <policy>   exit 1 when a finding meets it: none | malware | kev | 1-100
-                       (a score threshold). Default: kev (KEV or malware)
+  --fail-on <policy>   exit 1 when a finding meets it:
+                         malware   malware only
+                         kev       malware or a KEV vulnerability
+                         suspect   kev, or hijack signals worth 50+ points (default)
+                         1-100     any score at or above this number
+                         none      never
+  --cooldown <hours>   a release younger than this counts as fresh. Default: 72
   --json <file>        write the full report as JSON; "-" prints it to stdout
-  --csv <file>         write one row per vulnerable package as CSV
-  --offline            take KEV and EPSS from the cache only (OSV is still queried)
-  --cache-dir <dir>    KEV/EPSS cache folder. Default: .deepwatch-cache
+  --csv <file>         write one row per flagged package as CSV
+  --offline            take KEV and EPSS from the cache only (OSV and the
+                       registry are still queried)
+  --cache-dir <dir>    cache folder (KEV, EPSS, registry). Default: .deepwatch-cache
   --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
 
 Exit codes: 0 pass, 1 findings at --fail-on, 2 error (no verdict).
@@ -77,7 +83,8 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     args: [...args],
     allowPositionals: true,
     options: {
-      'fail-on': { type: 'string', default: 'kev' },
+      'fail-on': { type: 'string', default: 'suspect' },
+      cooldown: { type: 'string', default: '72' },
       json: { type: 'string' },
       csv: { type: 'string' },
       offline: { type: 'boolean', default: false },
@@ -86,10 +93,15 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     },
   });
   if (positionals.length > 1) throw new InputError('scan takes one lockfile');
+  const cooldownHours = Number(values.cooldown);
+  if (!/^\d+$/.test(values.cooldown) || cooldownHours < 1 || cooldownHours > 24 * 30) {
+    throw new InputError(`--cooldown must be whole hours from 1 to 720, got "${values.cooldown}"`);
+  }
 
   const report = await scan({
     lockfile: positionals[0] ?? 'package-lock.json',
     failOn: parseFailOn(values['fail-on']),
+    cooldownHours,
     cacheDir: values['cache-dir'],
     offline: values.offline,
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),

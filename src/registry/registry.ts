@@ -1,0 +1,249 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { InputError, ServiceError } from '../errors.ts';
+import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
+import { mapLimit } from '../pool.ts';
+import { compareVersions } from '../semver.ts';
+import type { LockedPackage } from '../types.ts';
+
+/** What the registry says about one published version. */
+export interface VersionFacts {
+  version: string;
+  hasInstallScript: boolean;
+  /** Bytes, as reported by the registry. */
+  unpackedSize?: number;
+  /** The version carries a provenance attestation (built in CI, linked to a repo). */
+  provenance: boolean;
+}
+
+export interface RegistryFacts {
+  /**
+   * The tarball's Last-Modified. Equals the publish time for recent versions, but old
+   * tarballs get re-uploaded, so on its own it only proves "not newer than this".
+   */
+  uploadedAt?: string;
+  /** Exact publish time; looked up only when the upload is recent enough to matter. */
+  publishedAt?: string;
+  /** The npm registry no longer serves this version. npm removes malware this way. */
+  removed?: boolean;
+  /** Uploaded before the comparison window: not compared with the previous version. */
+  old?: boolean;
+  current?: VersionFacts;
+  /** The highest version below the installed one; absent for a first release. */
+  previous?: VersionFacts;
+  /** Install hooks that the current version adds, e.g. { postinstall: "node setup.js" }. */
+  newScripts?: Record<string, string>;
+}
+
+export interface RegistryOptions {
+  cacheDir: string;
+  now: Date;
+  /** Versions younger than this get an exact publish time. Default 72. */
+  cooldownHours?: number;
+  /** Versions uploaded within this many days are compared with the previous one. Default 30. */
+  compareDays?: number;
+  concurrency?: number;
+  http?: HttpOptions;
+}
+
+export interface RegistryResult {
+  /** By `name@version`. Packages that could not be checked are absent. */
+  facts: Map<string, RegistryFacts>;
+  warnings: string[];
+}
+
+const NPMJS = 'https://registry.npmjs.org';
+const CACHE_FILE = 'registry.json';
+const CACHE_VERSION = 1;
+const HOUR_MS = 3_600_000;
+const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'] as const;
+const CORGI = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8';
+const PACKUMENT_TIMEOUT_MS = 120_000;
+
+interface Cache {
+  v: number;
+  /** By tarball URL: the same name@version on two registries is two different things. */
+  entries: Record<string, RegistryFacts>;
+}
+
+/**
+ * Collect registry facts for registry packages, metadata only (nothing is downloaded
+ * or installed). Three steps, so most packages cost one HEAD request:
+ *
+ * 1. HEAD the tarball. 404/410 on registry.npmjs.org means the version was removed.
+ *    A tarball older than `compareDays` is old: nothing more to check.
+ * 2. Recent ones: the abbreviated packument (versions with install-script flag, size,
+ *    provenance) to compare with the previous version. If an install hook is new, the
+ *    single-version document gives its command.
+ * 3. Uploads within `cooldownHours`: the full packument for the exact publish time.
+ *
+ * Published versions are immutable, so results are cached by tarball URL for good
+ * (removals are re-checked every run). Only the fields above are kept from the
+ * documents; maintainer names and e-mails are never read into the cache.
+ */
+export async function checkRegistry(
+  pkgs: readonly LockedPackage[],
+  opts: RegistryOptions,
+): Promise<RegistryResult> {
+  const cooldownMs = (opts.cooldownHours ?? 72) * HOUR_MS;
+  const compareMs = (opts.compareDays ?? 30) * 24 * HOUR_MS;
+  const cache = await readCache(opts.cacheDir);
+  const facts = new Map<string, RegistryFacts>();
+  const problems = new Map<string, string[]>();
+  const note = (kind: string, id: string) => problems.set(kind, [...(problems.get(kind) ?? []), id]);
+
+  await mapLimit(
+    pkgs.filter((p) => p.source === 'registry'),
+    opts.concurrency ?? 16,
+    async (pkg) => {
+      const id = `${pkg.name}@${pkg.version}`;
+      const tarball = tarballUrl(pkg);
+      const cached = cache.entries[tarball];
+      if (cached) {
+        facts.set(id, cached);
+        return;
+      }
+      try {
+        const found = await inspect(pkg, tarball, opts, cooldownMs, compareMs);
+        if (found === 'no-access') return note('no access (private registry?)', id);
+        if (found === 'not-found') return note('not found on their registry', id);
+        facts.set(id, found);
+        if (!found.removed) cache.entries[tarball] = found;
+      } catch (err) {
+        if (err instanceof ServiceError && err.status !== undefined && err.status < 500) {
+          return note(`registry answered HTTP ${err.status}`, id);
+        }
+        throw err;
+      }
+    },
+  );
+
+  await writeCache(opts.cacheDir, cache);
+  const warnings = [...problems].map(
+    ([kind, ids]) => `registry check skipped for ${ids.length} package(s), ${kind}: ${ids.join(', ')}`,
+  );
+  return { facts, warnings };
+}
+
+async function inspect(
+  pkg: LockedPackage,
+  tarball: string,
+  opts: RegistryOptions,
+  cooldownMs: number,
+  compareMs: number,
+): Promise<RegistryFacts | 'no-access' | 'not-found'> {
+  const onNpmjs = tarball.startsWith(`${NPMJS}/`);
+  const head = await fetchHead(tarball, opts.http);
+  if (head.status === 401 || head.status === 403) return 'no-access';
+  if (head.status === 404 || head.status === 410) return onNpmjs ? { removed: true } : 'not-found';
+  if (head.status >= 400) {
+    throw new ServiceError(`${tarball}: HTTP ${head.status}`, head.status);
+  }
+
+  const facts: RegistryFacts = {};
+  if (head.lastModified) facts.uploadedAt = head.lastModified;
+  const uploaded = head.lastModified ? Date.parse(head.lastModified) : NaN;
+  if (opts.now.getTime() - uploaded > compareMs) return { ...facts, old: true };
+
+  const base = registryBase(pkg.name, tarball);
+  const corgi = await fetchJson(
+    `${base}/${encodeName(pkg.name)}`,
+    { headers: { accept: CORGI } },
+    { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http },
+  );
+  const versions = isObject(corgi) && isObject(corgi['versions']) ? corgi['versions'] : {};
+  const current = versionFacts(pkg.version, versions[pkg.version]);
+  if (!current) return onNpmjs ? { ...facts, removed: true } : 'not-found';
+  facts.current = current;
+
+  const previousVersion = Object.keys(versions)
+    .filter((v) => (compareVersions(v, pkg.version) ?? 0) < 0)
+    .sort((a, b) => compareVersions(a, b) ?? 0)
+    .at(-1);
+  const previous = previousVersion ? versionFacts(previousVersion, versions[previousVersion]) : undefined;
+  if (previous) facts.previous = previous;
+
+  if (current.hasInstallScript && !previous?.hasInstallScript) {
+    const doc = await fetchJson(`${base}/${encodeName(pkg.name)}/${encodeURIComponent(pkg.version)}`, {}, opts.http);
+    const scripts = isObject(doc) && isObject(doc['scripts']) ? doc['scripts'] : {};
+    const hooks: Record<string, string> = {};
+    for (const hook of INSTALL_HOOKS) {
+      if (typeof scripts[hook] === 'string') hooks[hook] = scripts[hook];
+    }
+    facts.newScripts = hooks;
+  }
+
+  if (Number.isNaN(uploaded) || opts.now.getTime() - uploaded < cooldownMs) {
+    const full = await fetchJson(
+      `${base}/${encodeName(pkg.name)}`,
+      {},
+      { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http },
+    );
+    const time = isObject(full) && isObject(full['time']) ? full['time'][pkg.version] : undefined;
+    if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) facts.publishedAt = time;
+  }
+  return facts;
+}
+
+function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
+  if (!isObject(raw)) return undefined;
+  const dist = isObject(raw['dist']) ? raw['dist'] : {};
+  const facts: VersionFacts = {
+    version,
+    hasInstallScript: raw['hasInstallScript'] === true,
+    provenance: isObject(dist['attestations']) && isObject(dist['attestations']['provenance']),
+  };
+  if (typeof dist['unpackedSize'] === 'number') facts.unpackedSize = dist['unpackedSize'];
+  return facts;
+}
+
+/** The tarball URL from the lockfile, or the npmjs one when the lockfile omits it. */
+export function tarballUrl(pkg: Pick<LockedPackage, 'name' | 'version' | 'resolved'>): string {
+  if (pkg.resolved?.startsWith('http')) return pkg.resolved;
+  const base = pkg.name.slice(pkg.name.lastIndexOf('/') + 1);
+  return `${NPMJS}/${pkg.name}/-/${base}-${pkg.version}.tgz`;
+}
+
+/** `https://host/path/@s/n/-/n-1.0.0.tgz` -> `https://host/path`: ask the same registry. */
+function registryBase(name: string, tarball: string): string {
+  const at = tarball.indexOf(`/${name}/-/`);
+  return at === -1 ? new URL(tarball).origin : tarball.slice(0, at);
+}
+
+function encodeName(name: string): string {
+  return name.startsWith('@') ? `@${encodeURIComponent(name.slice(1))}` : encodeURIComponent(name);
+}
+
+async function readCache(dir: string): Promise<Cache> {
+  let text: string;
+  try {
+    text = await readFile(join(dir, CACHE_FILE), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { v: CACHE_VERSION, entries: {} };
+    throw new InputError(`cannot read registry cache: ${(err as Error).message}`);
+  }
+  try {
+    const cache = JSON.parse(text) as Cache;
+    if (cache.v === CACHE_VERSION && isObject(cache.entries)) return cache;
+  } catch {
+    // A corrupt cache only costs a re-check.
+  }
+  return { v: CACHE_VERSION, entries: {} };
+}
+
+async function writeCache(dir: string, cache: Cache): Promise<void> {
+  const path = join(dir, CACHE_FILE);
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(tmp, JSON.stringify(cache));
+    await rename(tmp, path);
+  } catch (err) {
+    throw new InputError(`cannot write registry cache: ${(err as Error).message}`);
+  }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

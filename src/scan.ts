@@ -6,6 +6,8 @@ import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseNpmLockfile } from './lockfile/npm.ts';
+import { checkRegistry } from './registry/registry.ts';
+import { hijackSignals, type Signal } from './registry/signals.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
 import type { LockedPackage } from './types.ts';
 
@@ -16,6 +18,8 @@ export interface ScanOptions {
   /** KEV/EPSS from the cache only. OSV is still queried. */
   offline?: boolean;
   osvUrl?: string;
+  /** A release younger than this counts as fresh. Default 72. */
+  cooldownHours?: number;
   kevUrls?: string[];
   epssBaseUrl?: string;
   http?: HttpOptions;
@@ -35,7 +39,10 @@ export interface Report {
     checked: number;
     /** git/file/remote packages: advisories for a registry name do not apply to them. */
     notChecked: number;
+    /** Packages with at least one advisory. */
     vulnerable: number;
+    /** Packages with at least one registry hijack signal. */
+    flagged: number;
     failing: number;
   };
   /** Data freshness; absent when no advisory had a CVE to look up. */
@@ -61,8 +68,23 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     warnings.push(`${other.length} package(s) not from the registry were not checked: ${list}`);
   }
 
+  const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
-  const osv = await queryOsv(registry, osvOptions);
+  const [osv, facts] = await Promise.all([
+    queryOsv(registry, osvOptions),
+    checkRegistry(registry, {
+      cacheDir: opts.cacheDir,
+      now: now(),
+      cooldownHours,
+      ...(opts.http && { http: opts.http }),
+    }),
+  ]);
+  warnings.push(...facts.warnings);
+  const signals = new Map<string, Signal[]>();
+  for (const [id, f] of facts.facts) {
+    const found = hijackSignals(f, now(), cooldownHours);
+    if (found.length > 0) signals.set(id, found);
+  }
 
   const cves = new Set([...osv.advisories.values()].flatMap((a) => a.cves));
   let intel: Intel | undefined;
@@ -78,7 +100,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     warnings.push(...intel.warnings);
   }
 
-  const findings = buildFindings(registry, osv.byPackage, osv.advisories, intel, opts.failOn);
+  const findings = buildFindings(registry, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
   const failing = findings.filter((f) => f.failing).length;
   const report: Report = {
     tool: 'deepwatch',
@@ -90,7 +112,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       packages: pkgs.length,
       checked: registry.length,
       notChecked: other.length,
-      vulnerable: findings.length,
+      vulnerable: findings.filter((f) => f.advisories.length > 0).length,
+      flagged: findings.filter((f) => f.signals.length > 0).length,
       failing,
     },
     warnings,

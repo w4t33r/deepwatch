@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { ServiceError } from '../src/errors.ts';
-import { fetchBytes, fetchJson } from '../src/http.ts';
+import { fetchBytes, fetchHead, fetchJson } from '../src/http.ts';
 import { fakeFetch, type Reply } from './helpers/fake-fetch.ts';
 
 const sequence = (...replies: Reply[]) => {
@@ -52,6 +52,30 @@ describe('fetchJson', () => {
       fetchJson('https://x.test/a', {}, { fetch, attempts: 1 }),
       (err: Error) => err instanceof ServiceError && err.status === 404,
     );
+  });
+});
+
+describe('fetchHead', () => {
+  it('returns 2xx and 4xx statuses with Last-Modified as ISO', async () => {
+    const { fetch, calls } = sequence(
+      { headers: { 'last-modified': 'Wed, 21 Oct 2026 05:35:58 GMT' } },
+      { status: 404 },
+    );
+    assert.deepEqual(await fetchHead('https://x.test/a.tgz', { fetch }), {
+      status: 200,
+      lastModified: '2026-10-21T05:35:58.000Z',
+    });
+    assert.deepEqual(await fetchHead('https://x.test/b.tgz', { fetch }), { status: 404 });
+    assert.equal(calls[0]?.method, 'HEAD');
+  });
+
+  it('retries 5xx and then fails with ServiceError', async () => {
+    const { fetch, calls } = sequence({ status: 503 });
+    await assert.rejects(
+      fetchHead('https://x.test/a.tgz', { fetch, attempts: 2, backoffMs: 0 }),
+      ServiceError,
+    );
+    assert.equal(calls.length, 2);
   });
 });
 

@@ -4,8 +4,8 @@ osv-scanner tells you what is vulnerable. deepwatch tells you what to fix first,
 which package looks like it was just hijacked.
 
 It is built to run in CI **before** `npm ci` / `pnpm install` / `yarn install` /
-`bun install`: it reads only the
-lockfile and registry metadata, and never installs or runs a dependency.
+`bun install`: it reads only the lockfile and registry metadata, and never installs
+or runs a dependency.
 
 [![npm](https://img.shields.io/npm/v/deepwatch-cli)](https://www.npmjs.com/package/deepwatch-cli)
 
@@ -155,6 +155,7 @@ npm ci                                           # only runs if the scan passed
 In GitHub Actions:
 
 ```yaml
+- uses: actions/checkout@v7
 - uses: actions/setup-node@v7
   with:
     node-version: '24'

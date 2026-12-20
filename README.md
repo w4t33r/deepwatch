@@ -6,8 +6,22 @@ which package looks like it was just hijacked.
 It is built to run in CI **before** `npm ci` / `pnpm install`: it reads only the
 lockfile and registry metadata, and never installs or runs a dependency.
 
-> Status: early work. Done so far: the `package-lock.json` parser and the OSV lookup
-> (advisories, CVE aliases, GHSA severity, malware flag, fixed versions). No CLI yet.
+> Status: early work. Done so far: the `package-lock.json` parser, the OSV lookup
+> (advisories, CVE aliases, GHSA severity, malware flag, fixed versions) and the
+> KEV/EPSS data with a disk cache. No CLI yet.
+
+## Data sources and cache
+
+| Data | Source | Notes |
+| --- | --- | --- |
+| Advisories | [OSV](https://osv.dev) API | `querybatch`, then details per advisory |
+| Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
+| Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
+
+KEV and EPSS are kept in `.deepwatch-cache/` (about 8 MB) and re-downloaded after
+24 hours. A download is checked before it replaces the cache; if it fails, the old
+cache is used and the report says so. In `--offline` mode nothing is downloaded and
+a missing cache is an error (exit code `2`). In CI, cache the folder between runs.
 
 ## Planned
 

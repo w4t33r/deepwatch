@@ -1,0 +1,146 @@
+import { InputError } from '../errors.ts';
+import type { LockedPackage, PackageSource } from '../types.ts';
+import { PackageCollector } from './collect.ts';
+import { classify } from './graph.ts';
+import { splitNameSpec } from './spec.ts';
+import { parseYaml, type YamlValue } from './yaml.ts';
+
+type Obj = { [key: string]: YamlValue };
+
+/**
+ * Parse `pnpm-lock.yaml`: lockfileVersion 9 (pnpm 9 and later) and 6 (pnpm 8).
+ *
+ * v9 does not mark dev or optional per package, so both are derived by walking the
+ * graph from the importers through `snapshots`. v6 records `dev` and `optional` on each
+ * package (`dev` absent means both dev and prod). Workspace links are local code and
+ * are skipped. `requiresBuild` is not read as an install script: pnpm 8 also sets it on
+ * every platform-specific optional binary; the registry check looks at real scripts.
+ */
+export function parsePnpmLockfile(text: string): LockedPackage[] {
+  const doc = parseYaml(text, 'pnpm-lock.yaml');
+  if (!isObj(doc)) throw new InputError('pnpm-lock.yaml: top level is not a mapping');
+  const version = String(doc['lockfileVersion'] ?? '');
+  const major = Number.parseInt(version, 10);
+  if (major === 9) return parseV9(doc);
+  if (major === 6) return parseV6(doc);
+  throw new InputError(
+    `pnpm-lock.yaml: lockfileVersion "${version}" is not supported (need 6.x or 9.x; regenerate it with pnpm 8 or newer)`,
+  );
+}
+
+function parseV9(doc: Obj): LockedPackage[] {
+  const packages = obj(doc['packages'], 'packages');
+  const snapshots = isObj(doc['snapshots']) ? doc['snapshots'] : {};
+  const importers = isObj(doc['importers']) ? doc['importers'] : {};
+
+  const roots = { prod: [] as string[], dev: [] as string[], optional: [] as string[] };
+  for (const importer of Object.values(importers)) {
+    if (!isObj(importer)) continue;
+    const add = (field: string, into: string[]) => {
+      const deps = isObj(importer[field]) ? importer[field] : {};
+      for (const [name, dep] of Object.entries(deps)) {
+        const ref = isObj(dep) ? dep['version'] : dep;
+        const node = typeof ref === 'string' ? nodeId(name, ref) : undefined;
+        if (node) into.push(node);
+      }
+    };
+    add('dependencies', roots.prod);
+    add('devDependencies', roots.dev);
+    add('optionalDependencies', roots.optional);
+  }
+  const edges = (node: string) => {
+    const snap = snapshots[node];
+    const pick = (field: string) =>
+      isObj(snap) && isObj(snap[field])
+        ? Object.entries(snap[field]).flatMap(([n, v]) => {
+            const id = typeof v === 'string' ? nodeId(n, v) : undefined;
+            return id ? [id] : [];
+          })
+        : [];
+    return { deps: pick('dependencies'), optional: pick('optionalDependencies') };
+  };
+
+  // Without snapshots (an unusual lockfile) every package is reported as prod.
+  const nodes = Object.keys(snapshots).length > 0 ? Object.keys(snapshots) : Object.keys(packages);
+  const reach = classify({ roots, edges }, nodes);
+  const out = new PackageCollector();
+  for (const node of nodes) {
+    const key = stripPeers(node);
+    const info = packages[key];
+    if (!isObj(info)) throw new InputError(`pnpm-lock.yaml: snapshot "${node}" has no packages entry`);
+    const r = reach.get(node) ?? { dev: false, optional: false };
+    addPackage(out, key, info, r.dev, r.optional);
+  }
+  return out.list();
+}
+
+function parseV6(doc: Obj): LockedPackage[] {
+  const packages = obj(doc['packages'], 'packages');
+  const out = new PackageCollector();
+  for (const [key, info] of Object.entries(packages)) {
+    if (!isObj(info)) throw new InputError(`pnpm-lock.yaml: package "${key}" is not a mapping`);
+    addPackage(out, stripPeers(key.replace(/^\//, '')), info, info['dev'] === true, info['optional'] === true);
+  }
+  return out.list();
+}
+
+function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean, optional: boolean): void {
+  const resolution = isObj(info['resolution']) ? info['resolution'] : {};
+  const fromKey = splitNameSpec(key);
+  const name = typeof info['name'] === 'string' ? info['name'] : fromKey?.name;
+  const version = typeof info['version'] === 'string' ? info['version'] : fromKey?.spec;
+  if (!name || !version) throw new InputError(`pnpm-lock.yaml: cannot tell name and version of "${key}"`);
+
+  const tarball = typeof resolution['tarball'] === 'string' ? resolution['tarball'] : undefined;
+  const source = sourceOf(resolution, tarball, name, version);
+  out.add({
+    name,
+    version,
+    source,
+    path: key,
+    dev,
+    optional,
+    ...(tarball && { resolved: tarball }),
+    ...(typeof resolution['integrity'] === 'string' && { integrity: resolution['integrity'] }),
+  });
+}
+
+function sourceOf(resolution: Obj, tarball: string | undefined, name: string, version: string): PackageSource {
+  if (resolution['gitHosted'] === true || resolution['type'] === 'git' || typeof resolution['repo'] === 'string') {
+    return 'git';
+  }
+  if (typeof resolution['directory'] === 'string') return 'file';
+  if (tarball === undefined) return 'registry';
+  if (tarball.startsWith('file:')) return 'file';
+  if (/^https:\/\/codeload\.github\.com\//.test(tarball)) return 'git';
+  const base = name.slice(name.lastIndexOf('/') + 1);
+  return tarball.endsWith(`/-/${base}-${version}.tgz`) ? 'registry' : 'remote';
+}
+
+/**
+ * A dependency reference to a snapshot key: `4.3.4(peer@1.0.0)` -> `name@4.3.4(peer@1.0.0)`,
+ * an alias `ms@2.0.0` as is, a URL -> `name@url`; `link:` (workspace) has no node.
+ */
+function nodeId(name: string, ref: string): string | undefined {
+  if (ref.startsWith('link:')) return undefined;
+  const base = stripPeers(ref);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(base)) return `${name}@${ref}`;
+  return base.includes('@') ? ref : `${name}@${ref}`;
+}
+
+/** `debug@4.3.4(supports-color@7.2.0)` -> `debug@4.3.4`. */
+function stripPeers(key: string): string {
+  const at = key.indexOf('(');
+  return at === -1 ? key : key.slice(0, at);
+}
+
+function obj(value: YamlValue | undefined, field: string): Obj {
+  if (value === null || value === undefined) return {};
+  if (!isObj(value)) throw new InputError(`pnpm-lock.yaml: "${field}" is not a mapping`);
+  return value;
+}
+
+function isObj(value: YamlValue | undefined): value is Obj {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+

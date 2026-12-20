@@ -1,0 +1,21 @@
+{
+  "name": "lockfile-sample",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "debug": "4.3.4",
+    "chalk": "4.1.2",
+    "@sindresorhus/is": "4.6.0",
+    "my-ms": "npm:ms@2.0.0",
+    "esbuild": "0.24.0",
+    "is-number": "github:jonschlinkert/is-number#7.0.0"
+  },
+  "devDependencies": {
+    "semver": "7.6.3",
+    "uuid": "9.0.1",
+    "supports-color": "7.2.0"
+  },
+  "optionalDependencies": {
+    "is-odd": "3.0.1"
+  }
+}

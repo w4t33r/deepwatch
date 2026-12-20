@@ -1,15 +1,13 @@
 import { readFile } from 'node:fs/promises';
-import { basename } from 'node:path';
 
 import { queryOsv } from './advisories/osv.ts';
 import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
-import { parseNpmLockfile } from './lockfile/npm.ts';
+import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { checkRegistry } from './registry/registry.ts';
 import { hijackSignals, type Signal } from './registry/signals.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
-import type { LockedPackage } from './types.ts';
 
 export interface ScanOptions {
   lockfile: string;
@@ -54,12 +52,12 @@ export interface Report {
   findings: Finding[];
 }
 
-const NPM_LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json']);
-
 export async function scan(opts: ScanOptions): Promise<Report> {
   const now = opts.now ?? (() => new Date());
-  const pkgs = parseLockfile(opts.lockfile, await readLockfile(opts.lockfile));
-  const warnings: string[] = [];
+  rejectUnreadable(opts.lockfile);
+  const parsed = parseLockfile(opts.lockfile, await readLockfile(opts.lockfile));
+  const pkgs = parsed.packages;
+  const warnings: string[] = [...parsed.warnings];
 
   const registry = pkgs.filter((p) => p.source === 'registry');
   const other = pkgs.filter((p) => p.source !== 'registry');
@@ -143,12 +141,3 @@ async function readLockfile(path: string): Promise<string> {
   }
 }
 
-function parseLockfile(path: string, text: string): LockedPackage[] {
-  const name = basename(path);
-  if (name === 'pnpm-lock.yaml') throw new InputError('pnpm-lock.yaml is not supported yet');
-  if (name === 'yarn.lock') throw new InputError('yarn.lock is not supported');
-  if (!NPM_LOCKFILES.has(name) && !name.endsWith('.json')) {
-    throw new InputError(`unknown lockfile type: ${name} (expected package-lock.json)`);
-  }
-  return parseNpmLockfile(text);
-}

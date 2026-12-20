@@ -7,7 +7,7 @@ It is built to run in CI **before** `npm ci` / `pnpm install` / `yarn install` /
 `bun install`: it reads only the
 lockfile and registry metadata, and never installs or runs a dependency.
 
-[![npm](https://img.shields.io/npm/v/deepwatch)](https://www.npmjs.com/package/deepwatch)
+[![npm](https://img.shields.io/npm/v/deepwatch-cli)](https://www.npmjs.com/package/deepwatch-cli)
 
 > Status: early work (0.x). Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
 > CISA KEV, EPSS with a 30-day trend, registry hijack signals, an explainable score,
@@ -18,11 +18,15 @@ lockfile and registry metadata, and never installs or runs a dependency.
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch@0.1.0 scan          # run once, without installing
-npm install -g deepwatch          # or install the `deepwatch` command
+npx deepwatch-cli@0.1.0 scan          # run once, without installing
+npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
-Pin the exact version in CI (`deepwatch@0.1.0`, not `deepwatch@latest`): a scanner
+The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too close
+to an existing package); it installs the command `deepwatch` (and the alias
+`deepwatch-cli`, so `npx deepwatch-cli` works).
+
+Pin the exact version in CI (`deepwatch-cli@0.1.0`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -143,8 +147,8 @@ above are kept; maintainer names and e-mails are never stored.
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
 
 ```sh
-npx deepwatch@0.1.0 update                       # once a day, or when the cache is empty
-npx deepwatch@0.1.0 scan --offline --json report.json   # finds the lockfile
+npx deepwatch-cli@0.1.0 update                       # once a day, or when the cache is empty
+npx deepwatch-cli@0.1.0 scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
 ```
 
@@ -159,7 +163,7 @@ In GitHub Actions:
     path: .deepwatch-cache
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx deepwatch@0.1.0 scan --json report.json
+- run: npx deepwatch-cli@0.1.0 scan --json report.json
 - run: npm ci
 ```
 

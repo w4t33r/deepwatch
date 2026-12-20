@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { InputError } from '../../src/errors.ts';
-import { parseYaml } from '../../src/lockfile/yaml.ts';
+import { parseYaml, parseYamlDocuments } from '../../src/lockfile/yaml.ts';
 
 describe('parseYaml', () => {
   it('reads the shapes pnpm writes', () => {
@@ -118,6 +118,15 @@ describe('parseYaml', () => {
     for (const [label, text] of bad) {
       assert.throws(() => parseYaml(text, 'test.yaml'), InputError, label);
     }
+  });
+
+  it('splits a stream into documents, and parseYaml refuses more than one', () => {
+    const text = '---\na: 1\n\n---  # second\na: 2\n...\n---\n';
+    assert.deepEqual(parseYamlDocuments(text), [{ a: '1' }, { a: '2' }]);
+    assert.deepEqual(parseYaml('---\na: 1\n'), { a: '1' });
+    assert.throws(() => parseYaml(text, 'x.yaml'), /x\.yaml: expected one YAML document, found 2/);
+    assert.throws(() => parseYamlDocuments('--- a: 1'), /content after a document marker/);
+    assert.deepEqual(parseYamlDocuments('# only a comment\n'), []);
   });
 
   it('names the file and line in errors', () => {

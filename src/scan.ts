@@ -8,6 +8,7 @@ import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { checkRegistry } from './registry/registry.ts';
 import { hijackSignals, type Signal } from './registry/signals.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
+import { VERSION } from './version.ts';
 
 export interface ScanOptions {
   lockfile: string;
@@ -26,6 +27,8 @@ export interface ScanOptions {
 
 export interface Report {
   tool: 'deepwatch';
+  /** The deepwatch version that made the report. */
+  version: string;
   generatedAt: string;
   lockfile: string;
   failOn: FailOn;
@@ -102,6 +105,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const failing = findings.filter((f) => f.failing).length;
   const report: Report = {
     tool: 'deepwatch',
+    version: VERSION,
     generatedAt: now().toISOString(),
     lockfile: opts.lockfile,
     failOn: opts.failOn,

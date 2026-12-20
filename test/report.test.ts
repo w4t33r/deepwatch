@@ -23,6 +23,7 @@ const finding = (over: Partial<Finding>): Finding => ({
 
 const report = (findings: Finding[]): Report => ({
   tool: 'deepwatch',
+  version: '0.1.0',
   generatedAt: '2026-12-20T00:00:00.000Z',
   lockfile: 'package-lock.json',
   failOn: 40,

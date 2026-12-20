@@ -7,19 +7,32 @@ It is built to run in CI **before** `npm ci` / `pnpm install` / `yarn install` /
 `bun install`: it reads only the
 lockfile and registry metadata, and never installs or runs a dependency.
 
-> Status: early work. Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
+[![npm](https://img.shields.io/npm/v/deepwatch)](https://www.npmjs.com/package/deepwatch)
+
+> Status: early work (0.x). Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
 > CISA KEV, EPSS with a 30-day trend, registry hijack signals, an explainable score,
 > table/JSON/CSV output and CI exit codes. An allowlist is next.
 
-## Usage
+## Install
 
-Requires Node.js 24 or newer. There is no build step and no runtime dependency.
+Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-node src/cli.ts scan                          # the lockfile in the current folder
-node src/cli.ts scan path/to/pnpm-lock.yaml --json report.json --csv report.csv
-node src/cli.ts scan --fail-on 40             # fail on any score >= 40
-node src/cli.ts update                        # refresh the KEV/EPSS cache
+npx deepwatch@0.1.0 scan          # run once, without installing
+npm install -g deepwatch          # or install the `deepwatch` command
+```
+
+Pin the exact version in CI (`deepwatch@0.1.0`, not `deepwatch@latest`): a scanner
+for hijacked packages should not itself be pulled in at whatever version is newest.
+
+## Usage
+
+```sh
+deepwatch scan                          # the lockfile in the current folder
+deepwatch scan path/to/pnpm-lock.yaml --json report.json --csv report.csv
+deepwatch scan --fail-on 40             # fail on any score >= 40
+deepwatch update                        # refresh the KEV/EPSS cache
+deepwatch --version
 ```
 
 ```
@@ -130,9 +143,24 @@ above are kept; maintainer names and e-mails are never stored.
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
 
 ```sh
-node deepwatch/src/cli.ts update                 # once a day, or when the cache is empty
-node deepwatch/src/cli.ts scan --offline --json report.json   # finds the lockfile
+npx deepwatch@0.1.0 update                       # once a day, or when the cache is empty
+npx deepwatch@0.1.0 scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
+```
+
+In GitHub Actions:
+
+```yaml
+- uses: actions/setup-node@v7
+  with:
+    node-version: '24'
+- uses: actions/cache@v6
+  with:
+    path: .deepwatch-cache
+    key: deepwatch-${{ github.run_id }}
+    restore-keys: deepwatch-
+- run: npx deepwatch@0.1.0 scan --json report.json
+- run: npm ci
 ```
 
 With `--offline` a scan never waits on cisa.gov or the EPSS host; a missing cache
@@ -159,15 +187,38 @@ a CVE, so a clean lockfile needs no cache at all.
 - More hijack signals: publish bursts, provenance from a different repo or workflow,
   typosquat names.
 
+## Versions and releases
+
+Versions follow [semver](https://semver.org/); changes are listed in
+[CHANGELOG.md](CHANGELOG.md). Before 1.0.0, a minor version may change the score,
+the report format or the `--fail-on` policies; a patch version does not. The JSON
+report records the `version` that produced it.
+
+To release: add the changes to `CHANGELOG.md`, then
+
+```sh
+npm version 0.2.0 --no-git-tag-version   # set the version in package.json and the lockfile
+git commit -am "chore: release 0.2.0"     # merge it to main through a pull request
+git tag v0.2.0 && git push origin v0.2.0  # on main: the Release workflow publishes it
+```
+
+The Release workflow checks that the tag matches `package.json`, runs the tests,
+builds, and publishes with npm trusted publishing: no npm token is stored anywhere.
+
 ## Development
 
-Node runs the TypeScript sources directly (type stripping). Use only erasable
-TypeScript syntax: no `enum`, `namespace` or constructor parameter properties.
+In development, Node runs the TypeScript sources directly (type stripping), so use
+only erasable syntax: no `enum`, `namespace` or constructor parameter properties.
+The npm package ships JavaScript built into `dist/`, since Node does not strip types
+under `node_modules`.
 
 ```sh
 npm ci              # install dev dependencies (install scripts are off, see .npmrc)
+node src/cli.ts scan   # run from source
 npm run check       # type check, then tests
 npm test            # tests only
+npm run build       # compile src/ to dist/
+npm run check-pack  # after a build: the package holds dist/cli.js and nothing unexpected
 node --test test/lockfile/npm.test.ts                         # one test file
 node --test --test-name-pattern="aliases" "test/**/*.test.ts" # tests matching a name
 ```

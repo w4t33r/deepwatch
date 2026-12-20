@@ -8,6 +8,7 @@ import { findLockfile } from './lockfile/index.ts';
 import { renderCsv, renderTable, summaryLine } from './report.ts';
 import { scan } from './scan.ts';
 import { parseFailOn } from './score.ts';
+import { VERSION } from './version.ts';
 
 /** Exit codes: the CI contract. */
 export const EXIT = { pass: 0, fail: 1, error: 2 } as const;
@@ -28,6 +29,7 @@ export interface Deps {
 export const USAGE = `Usage:
   deepwatch scan [lockfile] [options]   check a lockfile (default: the one in the current folder)
   deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
+  deepwatch --version                   print the version
 
 Options for scan:
   --fail-on <policy>   exit 1 when a finding meets it:
@@ -57,6 +59,11 @@ export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Pr
         return await runScan(rest, io, deps);
       case 'update':
         return await runUpdate(rest, io, deps);
+      case 'version':
+      case '--version':
+      case '-v':
+        io.stdout(`${VERSION}\n`);
+        return EXIT.pass;
       case undefined:
       case 'help':
       case '--help':

@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { after, describe, it } from 'node:test';
+import { gzipSync } from 'node:zlib';
+
+import { main, type Deps } from '../src/main.ts';
+import type { Report } from '../src/scan.ts';
+import { fakeFetch, type Call, type Reply } from './helpers/fake-fetch.ts';
+
+const fixture = (path: string) => fileURLToPath(new URL(`./fixtures/${path}`, import.meta.url));
+const LOCK = fixture('scan/package-lock.json');
+const CLEAN = fixture('scan/clean-lock.json');
+
+const OSV = 'https://osv.test';
+const KEV = 'https://kev.test/kev.json';
+const EPSS = 'https://epss.test';
+const epssGz = (date: string, rows: string[]) =>
+  gzipSync([`#model_version:v1,score_date:${date}T12:00:00Z`, 'cve,epss,percentile', ...rows, ''].join('\n'));
+const kevBytes = readFileSync(fixture('intel/kev-sample.json'));
+
+/** OSV from recordings (2026-12-20); KEV and EPSS from fixtures. */
+function network(override: (call: Call) => Reply | undefined = () => undefined) {
+  return fakeFetch((call) => {
+    const special = override(call);
+    if (special) return special;
+    if (call.url === `${OSV}/v1/querybatch`) {
+      // Answer in the order of the request; the recording covers these four packages.
+      const recorded = JSON.parse(readFileSync(fixture('osv/querybatch.json'), 'utf8')).results;
+      const order = ['lodash', 'ua-parser-js', 'flatmap-stream', 'left-pad'];
+      const queries = (call.body as { queries: Array<{ package: { name: string } }> }).queries;
+      return { body: { results: queries.map((q) => recorded[order.indexOf(q.package.name)]) } };
+    }
+    if (call.url.startsWith(`${OSV}/v1/vulns/`)) {
+      const id = decodeURIComponent(call.url.slice(`${OSV}/v1/vulns/`.length));
+      return { raw: readFileSync(fixture(`osv/vulns/${id}.json`), 'utf8') };
+    }
+    if (call.url === KEV) return { bytes: kevBytes };
+    if (call.url === `${EPSS}/epss_scores-current.csv.gz`) {
+      return { bytes: epssGz('2026-12-20', ['CVE-2021-23337,0.20608,0.97642']) };
+    }
+    if (call.url === `${EPSS}/epss_scores-2026-11-20.csv.gz`) {
+      return { bytes: epssGz('2026-11-20', ['CVE-2021-23337,0.1,0.9']) };
+    }
+    return { status: 404 };
+  });
+}
+
+const dirs: string[] = [];
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'deepwatch-cli-'));
+  dirs.push(dir);
+  return dir;
+}
+after(async () => {
+  for (const d of dirs) await rm(d, { recursive: true, force: true });
+});
+
+async function run(args: string[], net = network()) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const deps: Deps = {
+    http: { fetch: net.fetch, attempts: 1, backoffMs: 0 },
+    kevUrls: [KEV],
+    epssBaseUrl: EPSS,
+    now: () => new Date('2026-12-20T13:00:00Z'),
+  };
+  const withDefaults = args[0] === 'scan' || args[0] === 'update'
+    ? [...args, '--cache-dir', join(await tempDir(), 'cache'), ...(args[0] === 'scan' ? ['--osv-url', OSV] : [])]
+    : args;
+  const code = await main(withDefaults, { stdout: (s) => out.push(s), stderr: (s) => err.push(s) }, deps);
+  return { code, stdout: out.join(''), stderr: err.join(''), calls: net.calls };
+}
+
+describe('deepwatch scan', () => {
+  it('fails (exit 1) on malware with the default --fail-on kev, and explains each row', async () => {
+    const { code, stdout, stderr } = await run(['scan', LOCK]);
+    assert.equal(code, 1);
+    const rows = stdout.split('\n');
+    assert.match(rows[1] ?? '', /^!\s+100\s+flatmap-stream@0\.1\.1 \(dev\)\s+remove\s+3\s+malware/);
+    assert.match(rows[2] ?? '', /^!\s+100\s+ua-parser-js@0\.7\.29\s+0\.7\.30\s+1\s+malware/);
+    assert.match(
+      rows[3] ?? '',
+      /^\s+26\s+lodash@4\.17\.20\s+4\.18\.0\s+4\s+EPSS 0\.21 \(top 2\.4%\) \+6; EPSS \+0\.11 in 30 days \+5; HIGH \+15$/,
+    );
+    assert.match(stdout, /4 package\(s\) checked, 1 not checked, 3 with advisories, 2 at --fail-on kev: FAIL/);
+    assert.match(stderr, /warning: 1 package\(s\) not from the registry were not checked: from-git@1\.0\.0 \(git\)/);
+  });
+
+  it('applies --fail-on', async () => {
+    assert.equal((await run(['scan', LOCK, '--fail-on', 'none'])).code, 0);
+    assert.equal((await run(['scan', LOCK, '--fail-on', '27'])).code, 1, 'malware is 100');
+    assert.equal((await run(['scan', LOCK, '--fail-on', 'high'])).code, 2);
+  });
+
+  it('passes a clean lockfile without loading KEV/EPSS', async () => {
+    const { code, stdout, calls } = await run(['scan', CLEAN]);
+    assert.equal(code, 0);
+    assert.match(stdout, /^1 package\(s\) checked, 0 with advisories, 0 at --fail-on kev: PASS/);
+    assert.ok(calls.every((c) => c.url.startsWith(OSV)));
+  });
+
+  it('prints the JSON report with --json -', async () => {
+    const { code, stdout, stderr } = await run(['scan', LOCK, '--json', '-']);
+    assert.equal(code, 1);
+    const report = JSON.parse(stdout) as Report;
+    assert.equal(report.failed, true);
+    assert.deepEqual(report.summary, { packages: 5, checked: 4, notChecked: 1, vulnerable: 3, failing: 2 });
+    assert.equal(report.intel?.epss.pastScoreDate, '2026-11-20');
+    const lodash = report.findings.find((f) => f.name === 'lodash');
+    assert.equal(lodash?.advisories[0]?.epssDelta30d, 0.10608);
+    assert.match(stderr, /FAIL/);
+  });
+
+  it('writes --json and --csv files', async () => {
+    const dir = await tempDir();
+    const json = join(dir, 'report.json');
+    const csv = join(dir, 'report.csv');
+    await run(['scan', LOCK, '--json', json, '--csv', csv]);
+    assert.equal((JSON.parse(await readFile(json, 'utf8')) as Report).findings.length, 3);
+    const lines = (await readFile(csv, 'utf8')).trim().split('\r\n');
+    assert.equal(lines[0], 'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons');
+    assert.equal(lines.length, 4);
+  });
+
+  it('exits 2 when OSV is down', async () => {
+    const net = network((c) => (c.url.startsWith(OSV) ? { status: 503 } : undefined));
+    const { code, stderr } = await run(['scan', LOCK], net);
+    assert.equal(code, 2);
+    assert.match(stderr, /querybatch: HTTP 503/);
+  });
+
+  it('exits 2 offline without a cache', async () => {
+    const { code, stderr } = await run(['scan', LOCK, '--offline']);
+    assert.equal(code, 2);
+    assert.match(stderr, /deepwatch update/);
+  });
+
+  it('exits 2 on an unsupported lockfile', async () => {
+    const { code, stderr } = await run(['scan', 'pnpm-lock.yaml']);
+    assert.equal(code, 2);
+    assert.match(stderr, /lockfile not found|not supported/);
+  });
+});
+
+describe('deepwatch update', () => {
+  it('downloads KEV and EPSS and reports what it got', async () => {
+    const { code, stdout } = await run(['update']);
+    assert.equal(code, 0);
+    assert.match(stdout, /^KEV 2026\.12\.18 \(2 CVEs\), EPSS 2026-12-20 \(1 CVEs, trend from 2026-11-20\)/);
+  });
+
+  it('exits 2 when the download fails', async () => {
+    const net = fakeFetch(() => new TypeError('fetch failed'));
+    assert.equal((await run(['update'], net)).code, 2);
+  });
+});
+
+describe('the real process', () => {
+  const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+  const exec = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+
+  it('exits 0 on --help', () => {
+    const r = exec('--help');
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /^Usage:/);
+  });
+
+  it('exits 2 on a usage error and on a missing lockfile', () => {
+    assert.equal(exec('scan', '--no-such-flag').status, 2);
+    const missing = exec('scan', 'definitely-missing-lock.json');
+    assert.equal(missing.status, 2);
+    assert.match(missing.stderr, /lockfile not found/);
+  });
+});

@@ -34,4 +34,11 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm run check-pack
-      - run: npm publish --access public
+      - name: Publish, unless this version is on npm already
+        run: |
+          id="$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")"
+          if npm view "$id" version >/dev/null 2>&1; then
+            echo "$id is already on npm: nothing to publish"
+          else
+            npm publish --access public
+          fi

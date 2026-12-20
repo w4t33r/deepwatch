@@ -6,7 +6,8 @@ which package looks like it was just hijacked.
 It is built to run in CI **before** `npm ci` / `pnpm install`: it reads only the
 lockfile and registry metadata, and never installs or runs a dependency.
 
-> Status: early work. Only the `package-lock.json` parser exists so far.
+> Status: early work. Done so far: the `package-lock.json` parser and the OSV lookup
+> (advisories, CVE aliases, GHSA severity, malware flag, fixed versions). No CLI yet.
 
 ## Planned
 

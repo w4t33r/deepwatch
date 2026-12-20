@@ -8,7 +8,13 @@ export interface Call {
 
 /** `body` is sent as JSON, `raw` as text, `bytes` as is. */
 export type Reply =
-  | { status?: number; body?: unknown; raw?: string; bytes?: Uint8Array }
+  | {
+      status?: number;
+      body?: unknown;
+      raw?: string;
+      bytes?: Uint8Array;
+      headers?: Record<string, string>;
+    }
   | Error;
 
 /**
@@ -27,8 +33,12 @@ export function fakeFetch(handler: (call: Call) => Reply): { fetch: FetchFn; cal
     calls.push(call);
     const reply = handler(call);
     if (reply instanceof Error) throw reply;
-    const payload = reply.bytes ?? reply.raw ?? JSON.stringify(reply.body ?? {});
-    return new Response(payload as BodyInit, { status: reply.status ?? 200 });
+    const status = reply.status ?? 200;
+    // Null-body statuses (204, 304) must not carry a body, or Response throws.
+    const payload = [204, 304].includes(status)
+      ? null
+      : (reply.bytes ?? reply.raw ?? JSON.stringify(reply.body ?? {}));
+    return new Response(payload as BodyInit | null, { status, headers: reply.headers ?? {} });
   }) as FetchFn;
   return { fetch, calls };
 }

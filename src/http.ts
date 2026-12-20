@@ -25,6 +25,7 @@ async function fetchBody<T>(
   init: RequestInit,
   opts: HttpOptions,
   read: (res: Response) => Promise<T>,
+  accept: (status: number) => boolean = (status) => status >= 200 && status < 300,
 ): Promise<T> {
   const doFetch = opts.fetch ?? fetch;
   const attempts = opts.attempts ?? 3;
@@ -42,7 +43,7 @@ async function fetchBody<T>(
       lastStatus = undefined;
       continue;
     }
-    if (res.ok) return read(res);
+    if (accept(res.status)) return read(res);
     lastError = `HTTP ${res.status}`;
     lastStatus = res.status;
     if (res.status !== 429 && res.status < 500) break;
@@ -76,4 +77,30 @@ export function fetchBytes(url: string, opts: HttpOptions = {}): Promise<Uint8Ar
       throw new ServiceError(`${url}: download failed: ${(err as Error).message}`);
     }
   });
+}
+
+export interface HeadResult {
+  status: number;
+  /** The Last-Modified header as ISO, if present and valid. */
+  lastModified?: string;
+}
+
+/**
+ * HEAD request that reports any final status below 500 (404 and 401 included) instead of
+ * failing; 429, 5xx and network errors are retried, then become a ServiceError.
+ */
+export function fetchHead(url: string, opts: HttpOptions = {}): Promise<HeadResult> {
+  return fetchBody(
+    url,
+    { method: 'HEAD' },
+    opts,
+    async (res) => {
+      const header = res.headers.get('last-modified');
+      const at = header === null ? NaN : Date.parse(header);
+      return Number.isNaN(at)
+        ? { status: res.status }
+        : { status: res.status, lastModified: new Date(at).toISOString() };
+    },
+    (status) => status < 500 && status !== 429,
+  );
 }

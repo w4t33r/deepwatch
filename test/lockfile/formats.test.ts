@@ -118,6 +118,43 @@ describe('parsePnpmLockfile', () => {
     );
   });
 
+  it('scans both documents of a pnpm 11+ lockfile, the env one (pnpm itself) as prod', () => {
+    const env = [
+      '---',
+      "lockfileVersion: '9.0'",
+      'importers:',
+      '  .:',
+      '    configDependencies: {}',
+      '    packageManagerDependencies:',
+      '      pnpm:',
+      '        specifier: 12.16.1',
+      '        version: 12.16.1',
+      'packages:',
+      '  pnpm@12.16.1:',
+      '    resolution: {integrity: sha512-p}',
+      '  pnpm-linux@12.16.1:',
+      '    resolution: {integrity: sha512-l}',
+      'snapshots:',
+      '  pnpm@12.16.1:',
+      '    optionalDependencies:',
+      '      pnpm-linux: 12.16.1',
+      '  pnpm-linux@12.16.1:',
+      '    optional: true',
+      '',
+      '---',
+    ].join('\n');
+    const pkgs = parsePnpmLockfile(`${env}\n${fixture('pnpm-v9.yaml')}`);
+    assert.equal(pkgs.length, 42);
+    assert.deepEqual(
+      pkgs.filter((p) => p.name.startsWith('pnpm')).map((p) => [p.name, p.dev, p.optional]),
+      [
+        ['pnpm', false, false],
+        ['pnpm-linux', false, true],
+      ],
+    );
+    assert.deepEqual(ids(pkgs.filter((p) => !p.name.startsWith('pnpm')), true), ids(npm, true));
+  });
+
   it('rejects versions it cannot read', () => {
     assert.throws(() => parsePnpmLockfile("lockfileVersion: 5.4\npackages: {}"), /need 6\.x or 9\.x/);
     assert.throws(() => parsePnpmLockfile('- a list'), InputError);

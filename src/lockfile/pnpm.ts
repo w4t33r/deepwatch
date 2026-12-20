@@ -3,7 +3,7 @@ import type { LockedPackage, PackageSource } from '../types.ts';
 import { PackageCollector } from './collect.ts';
 import { classify } from './graph.ts';
 import { splitNameSpec } from './spec.ts';
-import { parseYaml, type YamlValue } from './yaml.ts';
+import { parseYamlDocuments, type YamlValue } from './yaml.ts';
 
 type Obj = { [key: string]: YamlValue };
 
@@ -15,20 +15,31 @@ type Obj = { [key: string]: YamlValue };
  * package (`dev` absent means both dev and prod). Workspace links are local code and
  * are skipped. `requiresBuild` is not read as an install script: pnpm 8 also sets it on
  * every platform-specific optional binary; the registry check looks at real scripts.
+ *
+ * pnpm 11 and later may put two documents in the file: first the "env" lockfile with
+ * pnpm itself (`packageManagerDependencies`) and `configDependencies`, then the
+ * project's. Both are scanned: CI downloads and runs the env packages first of all.
  */
 export function parsePnpmLockfile(text: string): LockedPackage[] {
-  const doc = parseYaml(text, 'pnpm-lock.yaml');
-  if (!isObj(doc)) throw new InputError('pnpm-lock.yaml: top level is not a mapping');
-  const version = String(doc['lockfileVersion'] ?? '');
-  const major = Number.parseInt(version, 10);
-  if (major === 9) return parseV9(doc);
-  if (major === 6) return parseV6(doc);
-  throw new InputError(
-    `pnpm-lock.yaml: lockfileVersion "${version}" is not supported (need 6.x or 9.x; regenerate it with pnpm 8 or newer)`,
-  );
+  const docs = parseYamlDocuments(text, 'pnpm-lock.yaml');
+  if (docs.length === 0) throw new InputError('pnpm-lock.yaml is empty');
+  const out = new PackageCollector();
+  for (const doc of docs) {
+    if (!isObj(doc)) throw new InputError('pnpm-lock.yaml: top level is not a mapping');
+    const version = String(doc['lockfileVersion'] ?? '');
+    const major = Number.parseInt(version, 10);
+    if (major === 9) parseV9(doc, out);
+    else if (major === 6) parseV6(doc, out);
+    else {
+      throw new InputError(
+        `pnpm-lock.yaml: lockfileVersion "${version}" is not supported (need 6.x or 9.x; regenerate it with pnpm 8 or newer)`,
+      );
+    }
+  }
+  return out.list();
 }
 
-function parseV9(doc: Obj): LockedPackage[] {
+function parseV9(doc: Obj, out: PackageCollector): void {
   const packages = obj(doc['packages'], 'packages');
   const snapshots = isObj(doc['snapshots']) ? doc['snapshots'] : {};
   const importers = isObj(doc['importers']) ? doc['importers'] : {};
@@ -45,6 +56,8 @@ function parseV9(doc: Obj): LockedPackage[] {
       }
     };
     add('dependencies', roots.prod);
+    add('configDependencies', roots.prod);
+    add('packageManagerDependencies', roots.prod);
     add('devDependencies', roots.dev);
     add('optionalDependencies', roots.optional);
   }
@@ -63,7 +76,6 @@ function parseV9(doc: Obj): LockedPackage[] {
   // Without snapshots (an unusual lockfile) every package is reported as prod.
   const nodes = Object.keys(snapshots).length > 0 ? Object.keys(snapshots) : Object.keys(packages);
   const reach = classify({ roots, edges }, nodes);
-  const out = new PackageCollector();
   for (const node of nodes) {
     const key = stripPeers(node);
     const info = packages[key];
@@ -71,17 +83,14 @@ function parseV9(doc: Obj): LockedPackage[] {
     const r = reach.get(node) ?? { dev: false, optional: false };
     addPackage(out, key, info, r.dev, r.optional);
   }
-  return out.list();
 }
 
-function parseV6(doc: Obj): LockedPackage[] {
+function parseV6(doc: Obj, out: PackageCollector): void {
   const packages = obj(doc['packages'], 'packages');
-  const out = new PackageCollector();
   for (const [key, info] of Object.entries(packages)) {
     if (!isObj(info)) throw new InputError(`pnpm-lock.yaml: package "${key}" is not a mapping`);
     addPackage(out, stripPeers(key.replace(/^\//, '')), info, info['dev'] === true, info['optional'] === true);
   }
-  return out.list();
 }
 
 function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean, optional: boolean): void {

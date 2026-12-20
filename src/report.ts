@@ -2,12 +2,14 @@ import type { Reason } from './score.ts';
 import type { Report } from './scan.ts';
 
 /**
- * Terminal table, one row per vulnerable package, highest score first. Rows that meet
- * --fail-on start with "!".
+ * Terminal table, one row per flagged package, highest score first. Rows that meet
+ * --fail-on start with "!". WHY lists hijack signals first, then the reasons of the top
+ * advisory, separated by " | ".
  *
  *     SCORE  PACKAGE               FIX      ADV  WHY
  *   !   100  flatmap-stream@0.1.1  remove     3  malware (MAL-2025-20690)
- *        31  lodash@4.17.20        4.17.21    4  HIGH +15; EPSS 0.21 (top 2.4%) +6; ...
+ *   !    60  some-lib@2.0.1        -          0  published 3 h ago +20; new install script: ...
+ *        21  lodash@4.17.20        4.17.21    4  EPSS 0.21 (top 2.4%) +6; HIGH +15
  */
 export function renderTable(report: Report): string {
   const lines: string[] = [];
@@ -18,7 +20,7 @@ export function renderTable(report: Report): string {
       `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`,
       f.fix ?? (f.malicious ? 'remove' : '-'),
       String(f.advisories.length),
-      formatReasons(f.reasons),
+      [formatReasons(f.signals), formatReasons(f.reasons)].filter(Boolean).join(' | '),
     ]);
     const head = [' ', 'SCORE', 'PACKAGE', 'FIX', 'ADV', 'WHY'];
     const width = (col: number) => Math.max(...[head, ...rows].map((r) => (r[col] ?? '').length));
@@ -42,6 +44,7 @@ export function summaryLine(report: Report): string {
     `${s.checked} package(s) checked`,
     ...(s.notChecked > 0 ? [`${s.notChecked} not checked`] : []),
     `${s.vulnerable} with advisories`,
+    `${s.flagged} with hijack signals`,
     `${s.failing} at --fail-on ${policy}`,
   ];
   return `${parts.join(', ')}: ${report.failed ? 'FAIL' : 'PASS'}`;
@@ -60,9 +63,11 @@ const CSV_HEADER = [
   'fix',
   'advisories',
   'reasons',
+  'hijack_score',
+  'signals',
 ];
 
-/** One row per vulnerable package; advisory ids and reasons are joined with "; ". */
+/** One row per flagged package; advisory ids, reasons and signals are joined with "; ". */
 export function renderCsv(report: Report): string {
   const rows = report.findings.map((f) => {
     const epss = Math.max(-1, ...f.advisories.map((a) => a.epss?.epss ?? -1));
@@ -80,6 +85,8 @@ export function renderCsv(report: Report): string {
       f.fix ?? '',
       f.advisories.map((a) => a.id).join('; '),
       formatReasons(f.reasons),
+      f.hijackScore,
+      formatReasons(f.signals),
     ].map((v) => csvCell(String(v)));
   });
   return [CSV_HEADER, ...rows].map((r) => r.join(',')).join('\r\n') + '\r\n';

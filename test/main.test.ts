@@ -23,11 +23,18 @@ const epssGz = (date: string, rows: string[]) =>
   gzipSync([`#model_version:v1,score_date:${date}T12:00:00Z`, 'cve,epss,percentile', ...rows, ''].join('\n'));
 const kevBytes = readFileSync(fixture('intel/kev-sample.json'));
 
-/** OSV from recordings (2026-12-20); KEV and EPSS from fixtures. */
+const NPM = 'https://registry.npmjs.org';
+const OLD_UPLOAD = { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
+
+/**
+ * OSV from recordings (2026-12-20); KEV and EPSS from fixtures. Every tarball is old,
+ * so the registry check adds no signals unless a test overrides it.
+ */
 function network(override: (call: Call) => Reply | undefined = () => undefined) {
   return fakeFetch((call) => {
     const special = override(call);
     if (special) return special;
+    if (call.method === 'HEAD' && call.url.startsWith(NPM)) return OLD_UPLOAD;
     if (call.url === `${OSV}/v1/querybatch`) {
       // Answer in the order of the request; the recording covers these four packages.
       const recorded = JSON.parse(readFileSync(fixture('osv/querybatch.json'), 'utf8')).results;
@@ -77,7 +84,7 @@ async function run(args: string[], net = network()) {
 }
 
 describe('deepwatch scan', () => {
-  it('fails (exit 1) on malware with the default --fail-on kev, and explains each row', async () => {
+  it('fails (exit 1) on malware with the default --fail-on suspect, and explains each row', async () => {
     const { code, stdout, stderr } = await run(['scan', LOCK]);
     assert.equal(code, 1);
     const rows = stdout.split('\n');
@@ -87,7 +94,10 @@ describe('deepwatch scan', () => {
       rows[3] ?? '',
       /^\s+26\s+lodash@4\.17\.20\s+4\.18\.0\s+4\s+EPSS 0\.21 \(top 2\.4%\) \+6; EPSS \+0\.11 in 30 days \+5; HIGH \+15$/,
     );
-    assert.match(stdout, /4 package\(s\) checked, 1 not checked, 3 with advisories, 2 at --fail-on kev: FAIL/);
+    assert.match(
+      stdout,
+      /4 package\(s\) checked, 1 not checked, 3 with advisories, 0 with hijack signals, 2 at --fail-on suspect: FAIL/,
+    );
     assert.match(stderr, /warning: 1 package\(s\) not from the registry were not checked: from-git@1\.0\.0 \(git\)/);
   });
 
@@ -100,8 +110,69 @@ describe('deepwatch scan', () => {
   it('passes a clean lockfile without loading KEV/EPSS', async () => {
     const { code, stdout, calls } = await run(['scan', CLEAN]);
     assert.equal(code, 0);
-    assert.match(stdout, /^1 package\(s\) checked, 0 with advisories, 0 at --fail-on kev: PASS/);
-    assert.ok(calls.every((c) => c.url.startsWith(OSV)));
+    assert.match(
+      stdout,
+      /^1 package\(s\) checked, 0 with advisories, 0 with hijack signals, 0 at --fail-on suspect: PASS/,
+    );
+    assert.ok(calls.every((c) => c.url !== KEV && !c.url.startsWith(EPSS)));
+  });
+
+  describe('registry hijack signals', () => {
+    // left-pad@1.3.0 shaped like a takeover: published 3 h before "now", adds a
+    // postinstall that 1.2.0 did not have.
+    const hijacked = (call: Call): Reply | undefined => {
+      if (call.url === `${NPM}/left-pad/-/left-pad-1.3.0.tgz`) {
+        return { headers: { 'last-modified': 'Sun, 20 Dec 2026 10:00:00 GMT' } };
+      }
+      if (call.url === `${NPM}/left-pad` && call.accept?.startsWith('application/vnd.npm')) {
+        return {
+          body: {
+            versions: {
+              '1.2.0': { version: '1.2.0', dist: { unpackedSize: 9_000 } },
+              '1.3.0': { version: '1.3.0', hasInstallScript: true, dist: { unpackedSize: 9_500 } },
+            },
+          },
+        };
+      }
+      if (call.url === `${NPM}/left-pad/1.3.0`) return { body: { scripts: { postinstall: 'node x.js' } } };
+      if (call.url === `${NPM}/left-pad`) return { body: { time: { '1.3.0': '2026-12-20T10:00:00.000Z' } } };
+      return undefined;
+    };
+
+    it('fails the default policy on a fresh release with a new install script', async () => {
+      const { code, stdout } = await run(['scan', CLEAN], network(hijacked));
+      assert.equal(code, 1);
+      assert.match(
+        stdout,
+        /!\s+60\s+left-pad@1\.3\.0\s+-\s+0\s+published 3 h ago \+20; new install script: postinstall "node x\.js" \+40\n/,
+      );
+      assert.match(stdout, /0 with advisories, 1 with hijack signals, 1 at --fail-on suspect: FAIL/);
+    });
+
+    it('reports but does not fail it under --fail-on kev', async () => {
+      const { code, stdout } = await run(['scan', CLEAN, '--fail-on', 'kev'], network(hijacked));
+      assert.equal(code, 0);
+      assert.match(stdout, /^\s+60\s+left-pad@1\.3\.0/m);
+    });
+
+    it('fails on a version removed from the registry', async () => {
+      const removed = (c: Call): Reply | undefined => (c.method === 'HEAD' ? { status: 404 } : undefined);
+      const { code, stdout } = await run(['scan', CLEAN], network(removed));
+      assert.equal(code, 1);
+      assert.match(stdout, /!\s+60\s+left-pad@1\.3\.0\s+-\s+0\s+version removed from the npm registry \+60/);
+    });
+
+    it('exits 2 when the registry is down', async () => {
+      const down = (c: Call): Reply | undefined => (c.url.startsWith(NPM) ? { status: 503 } : undefined);
+      const { code, stderr } = await run(['scan', CLEAN], network(down));
+      assert.equal(code, 2);
+      assert.match(stderr, /HTTP 503/);
+    });
+
+    it('rejects a bad --cooldown', async () => {
+      assert.equal((await run(['scan', CLEAN, '--cooldown', '0'])).code, 2);
+      assert.equal((await run(['scan', CLEAN, '--cooldown', 'soon'])).code, 2);
+    });
   });
 
   it('prints the JSON report with --json -', async () => {
@@ -109,7 +180,14 @@ describe('deepwatch scan', () => {
     assert.equal(code, 1);
     const report = JSON.parse(stdout) as Report;
     assert.equal(report.failed, true);
-    assert.deepEqual(report.summary, { packages: 5, checked: 4, notChecked: 1, vulnerable: 3, failing: 2 });
+    assert.deepEqual(report.summary, {
+      packages: 5,
+      checked: 4,
+      notChecked: 1,
+      vulnerable: 3,
+      flagged: 0,
+      failing: 2,
+    });
     assert.equal(report.intel?.epss.pastScoreDate, '2026-11-20');
     const lodash = report.findings.find((f) => f.name === 'lodash');
     assert.equal(lodash?.advisories[0]?.epssDelta30d, 0.10608);
@@ -123,7 +201,10 @@ describe('deepwatch scan', () => {
     await run(['scan', LOCK, '--json', json, '--csv', csv]);
     assert.equal((JSON.parse(await readFile(json, 'utf8')) as Report).findings.length, 3);
     const lines = (await readFile(csv, 'utf8')).trim().split('\r\n');
-    assert.equal(lines[0], 'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons');
+    assert.equal(
+      lines[0],
+      'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons,hijack_score,signals',
+    );
     assert.equal(lines.length, 4);
   });
 

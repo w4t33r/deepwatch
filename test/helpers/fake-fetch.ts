@@ -1,0 +1,33 @@
+import type { FetchFn } from '../../src/http.ts';
+
+export interface Call {
+  url: string;
+  method: string;
+  body: unknown;
+}
+
+export type Reply = { status?: number; body?: unknown; raw?: string } | Error;
+
+/**
+ * A fetch stand-in for offline tests. `handler` gets each request and returns the reply;
+ * an Error reply simulates a network failure. Every call is recorded in `calls`.
+ */
+export function fakeFetch(handler: (call: Call) => Reply): { fetch: FetchFn; calls: Call[] } {
+  const calls: Call[] = [];
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const text = typeof init?.body === 'string' ? init.body : undefined;
+    const call: Call = {
+      url: String(input),
+      method: init?.method ?? 'GET',
+      body: text === undefined ? undefined : JSON.parse(text),
+    };
+    calls.push(call);
+    const reply = handler(call);
+    if (reply instanceof Error) throw reply;
+    return new Response(reply.raw ?? JSON.stringify(reply.body ?? {}), {
+      status: reply.status ?? 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as FetchFn;
+  return { fetch, calls };
+}

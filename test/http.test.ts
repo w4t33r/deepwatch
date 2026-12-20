@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { ServiceError } from '../src/errors.ts';
+import { fetchJson } from '../src/http.ts';
+import { fakeFetch, type Reply } from './helpers/fake-fetch.ts';
+
+const sequence = (...replies: Reply[]) => {
+  let i = 0;
+  return fakeFetch(() => replies[Math.min(i++, replies.length - 1)] as Reply);
+};
+
+describe('fetchJson', () => {
+  it('retries 5xx, 429 and network errors, then succeeds', async () => {
+    const { fetch, calls } = sequence(
+      { status: 503 },
+      { status: 429 },
+      new TypeError('fetch failed'),
+      { body: { ok: true } },
+    );
+    const res = await fetchJson('https://x.test/a', {}, { fetch, attempts: 4, backoffMs: 0 });
+    assert.deepEqual(res, { ok: true });
+    assert.equal(calls.length, 4);
+  });
+
+  it('does not retry other 4xx', async () => {
+    const { fetch, calls } = sequence({ status: 404 });
+    await assert.rejects(
+      fetchJson('https://x.test/a', {}, { fetch, attempts: 3, backoffMs: 0 }),
+      (err: Error) => err instanceof ServiceError && err.message.includes('HTTP 404'),
+    );
+    assert.equal(calls.length, 1);
+  });
+
+  it('gives up after the last attempt', async () => {
+    const { fetch, calls } = sequence({ status: 500 });
+    await assert.rejects(
+      fetchJson('https://x.test/a', {}, { fetch, attempts: 2, backoffMs: 0 }),
+      ServiceError,
+    );
+    assert.equal(calls.length, 2);
+  });
+
+  it('turns a non-JSON body into ServiceError', async () => {
+    const { fetch } = sequence({ raw: '<html>' });
+    await assert.rejects(fetchJson('https://x.test/a', {}, { fetch }), ServiceError);
+  });
+});

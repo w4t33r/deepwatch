@@ -43,6 +43,7 @@ const intel: Intel = {
     ]),
   },
   fetchedAt: { kev: 't', epss: 't' },
+  downloaded: { kev: false, epss: false },
   warnings: [],
 };
 

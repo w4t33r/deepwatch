@@ -7,8 +7,8 @@ It is built to run in CI **before** `npm ci` / `pnpm install`: it reads only the
 lockfile and registry metadata, and never installs or runs a dependency.
 
 > Status: early work. Works today: `package-lock.json` (v2/v3), OSV advisories,
-> CISA KEV, EPSS with a 30-day trend, an explainable score, table/JSON/CSV output and
-> CI exit codes. Registry heuristics (hijack signals) and `pnpm-lock.yaml` are next.
+> CISA KEV, EPSS with a 30-day trend, registry hijack signals, an explainable score,
+> table/JSON/CSV output and CI exit codes. `pnpm-lock.yaml` and an allowlist are next.
 
 ## Usage
 
@@ -23,26 +23,28 @@ node src/cli.ts update                        # refresh the KEV/EPSS cache
 
 ```
    SCORE  PACKAGE                     FIX     ADV  WHY
-!    100  flatmap-stream@0.1.1 (dev)  remove    3  malware (GHSA-9x64-5r7x-2q53) +100
-!    100  ua-parser-js@0.7.29         0.7.30    1  malware (GHSA-pjwm-rvh2-c87w) +100
+!    100  flatmap-stream@0.1.1 (dev)  remove    3  version removed from the npm registry +60 | malware (GHSA-9x64-5r7x-2q53) +100
+!    100  ua-parser-js@0.7.29         0.7.30    1  version removed from the npm registry +60 | malware (GHSA-pjwm-rvh2-c87w) +100
       21  lodash@4.17.20              4.18.0    4  EPSS 0.21 (top 2.4%) +6; HIGH +15
       21  minimist@1.2.5              1.2.6     1  EPSS 0.05 (top 7.9%) +1; CRITICAL +20
 
-5 package(s) checked, 1 not checked, 4 with advisories, 2 at --fail-on kev: FAIL
+5 package(s) checked, 1 not checked, 4 with advisories, 2 with hijack signals, 2 at --fail-on suspect: FAIL
 ```
 
-Rows marked `!` meet `--fail-on`. `FIX` is one version that closes every advisory
-of the package; `remove` means malware with no clean version. Packages from git,
-local files or plain URLs are not checked (an advisory for a registry name does not
-apply to them) and are listed in a warning.
+Rows marked `!` meet `--fail-on`. `WHY` lists registry hijack signals first, then
+the reasons of the top advisory, separated by `|`. `FIX` is one version that closes
+every advisory of the package; `remove` means malware with no clean version.
+Packages from git, local files or plain URLs are not checked (an advisory for a
+registry name does not apply to them) and are listed in a warning.
 
 | Option | Meaning |
 | --- | --- |
-| `--fail-on <policy>` | `none`, `malware`, `kev` (default: KEV or malware) or a score `1`-`100` |
+| `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or a score `1`-`100` |
+| `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
 | `--json <file>` | full report; `-` prints it to stdout |
-| `--csv <file>` | one row per vulnerable package |
-| `--offline` | KEV and EPSS from the cache only; OSV is still queried |
-| `--cache-dir <dir>` | KEV/EPSS cache, default `.deepwatch-cache` |
+| `--csv <file>` | one row per flagged package |
+| `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
+| `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default `.deepwatch-cache` |
 | `--osv-url <url>` | OSV API base, default `https://api.osv.dev` |
 
 Exit codes: `0` pass, `1` at least one finding meets `--fail-on`, `2` error (bad
@@ -69,6 +71,36 @@ runs their install scripts there. A KEV vulnerability in a dev dependency keeps 
 its points too: it is exploited in the wild, and dev tools run on developer machines
 and CI runners. A remote code execution in a dev server, for example, is a dev-time risk.
 
+## Hijack signals
+
+Advisories only cover what someone has already reported. A package taken over an
+hour ago has none yet, so deepwatch also compares each installed version with the
+version before it on the registry, and looks for what a takeover tends to change:
+
+| Signal | Points |
+| --- | --- |
+| The version was removed from the npm registry (npm removes malware) | +60 |
+| A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
+| No provenance, while the previous version had it | +30 |
+| Unpacked size grew 5x or more, and by at least 100 KB | +25 |
+| Published less than `--cooldown` hours ago (default 72) | +20 |
+
+The signals add up to a hijack score, capped at 100; a package's score is the higher
+of its advisory score and its hijack score. `--fail-on suspect` fails from 50: a
+removal, or two signals together such as a fresh release with a new install script.
+A fresh release alone (20) is reported but does not fail. Dev dependencies get no
+discount here: CI installs them and runs their install scripts. The text of a new
+install script is shown with control characters stripped, so it cannot inject
+terminal escape sequences.
+
+Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
+the abbreviated packument for the comparison, and only uploads within the cooldown
+get the full packument for an exact publish time. Results are cached by tarball URL,
+since a published version never changes, so a repeat scan makes almost no registry
+requests. Packages are checked on the registry they were resolved from; a private
+registry that refuses access is listed in a warning, not flagged. Only the fields
+above are kept; maintainer names and e-mails are never stored.
+
 ## In CI
 
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
@@ -89,6 +121,7 @@ fails the step with exit code `2` instead of passing it unchecked.
 | Advisories | [OSV](https://osv.dev) API | `querybatch`, then details per advisory |
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
+| Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated packument, cached in `registry.json` |
 
 KEV and EPSS are kept in `.deepwatch-cache/` (about 8 MB) and re-downloaded after
 24 hours. A download is checked before it replaces the cache; if it fails, the old
@@ -97,10 +130,11 @@ a CVE, so a clean lockfile needs no cache at all.
 
 ## Planned
 
-- Registry heuristics against the previous version: release age, a new install
-  script, a tarball size jump.
+- An allowlist file with reasons and expiry dates, for accepted risk.
 - `pnpm-lock.yaml`.
 - SARIF output.
+- More hijack signals: publish bursts, provenance from a different repo or workflow,
+  typosquat names.
 
 ## Development
 

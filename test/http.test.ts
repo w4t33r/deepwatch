@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { ServiceError } from '../src/errors.ts';
-import { fetchJson } from '../src/http.ts';
+import { fetchBytes, fetchJson } from '../src/http.ts';
 import { fakeFetch, type Reply } from './helpers/fake-fetch.ts';
 
 const sequence = (...replies: Reply[]) => {
@@ -44,5 +44,29 @@ describe('fetchJson', () => {
   it('turns a non-JSON body into ServiceError', async () => {
     const { fetch } = sequence({ raw: '<html>' });
     await assert.rejects(fetchJson('https://x.test/a', {}, { fetch }), ServiceError);
+  });
+
+  it('puts the HTTP status on the ServiceError', async () => {
+    const { fetch } = sequence({ status: 404 });
+    await assert.rejects(
+      fetchJson('https://x.test/a', {}, { fetch, attempts: 1 }),
+      (err: Error) => err instanceof ServiceError && err.status === 404,
+    );
+  });
+});
+
+describe('fetchBytes', () => {
+  it('returns the body as bytes', async () => {
+    const { fetch } = sequence({ bytes: new Uint8Array([0x1f, 0x8b, 0x08]) });
+    assert.deepEqual(
+      await fetchBytes('https://x.test/f.gz', { fetch }),
+      new Uint8Array([0x1f, 0x8b, 0x08]),
+    );
+  });
+
+  it('retries like fetchJson', async () => {
+    const { fetch, calls } = sequence({ status: 502 }, { bytes: new Uint8Array([1]) });
+    await fetchBytes('https://x.test/f.gz', { fetch, attempts: 2, backoffMs: 0 });
+    assert.equal(calls.length, 2);
   });
 });

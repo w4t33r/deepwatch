@@ -11,4 +11,11 @@ export class InputError extends Error {
 /** An external service (OSV, registry, KEV, EPSS) failed or answered with nonsense. */
 export class ServiceError extends Error {
   override name = 'ServiceError';
+  /** HTTP status when the service answered with an error status. */
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.status = status;
+  }
 }

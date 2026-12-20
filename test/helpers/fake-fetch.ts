@@ -6,7 +6,10 @@ export interface Call {
   body: unknown;
 }
 
-export type Reply = { status?: number; body?: unknown; raw?: string } | Error;
+/** `body` is sent as JSON, `raw` as text, `bytes` as is. */
+export type Reply =
+  | { status?: number; body?: unknown; raw?: string; bytes?: Uint8Array }
+  | Error;
 
 /**
  * A fetch stand-in for offline tests. `handler` gets each request and returns the reply;
@@ -24,10 +27,8 @@ export function fakeFetch(handler: (call: Call) => Reply): { fetch: FetchFn; cal
     calls.push(call);
     const reply = handler(call);
     if (reply instanceof Error) throw reply;
-    return new Response(reply.raw ?? JSON.stringify(reply.body ?? {}), {
-      status: reply.status ?? 200,
-      headers: { 'content-type': 'application/json' },
-    });
+    const payload = reply.bytes ?? reply.raw ?? JSON.stringify(reply.body ?? {});
+    return new Response(payload as BodyInit, { status: reply.status ?? 200 });
   }) as FetchFn;
   return { fetch, calls };
 }

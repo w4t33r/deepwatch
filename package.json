@@ -1,0 +1,20 @@
+{
+  "name": "deepwatch",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Prioritize vulnerable npm dependencies and flag packages that look freshly hijacked",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
+  }
+}

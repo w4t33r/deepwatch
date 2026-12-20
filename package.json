@@ -1,17 +1,47 @@
 {
   "name": "deepwatch",
-  "version": "0.0.0",
-  "private": true,
-  "description": "Prioritize vulnerable npm dependencies and flag packages that look freshly hijacked",
+  "version": "0.1.0",
+  "description": "Check npm, pnpm, Yarn and Bun lockfiles before install: what to fix first, and which package looks freshly hijacked",
+  "keywords": [
+    "security",
+    "supply-chain",
+    "lockfile",
+    "vulnerability",
+    "osv",
+    "kev",
+    "epss",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "ci"
+  ],
+  "homepage": "https://github.com/w4t33r/deepwatch#readme",
+  "bugs": {
+    "url": "https://github.com/w4t33r/deepwatch/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/w4t33r/deepwatch.git"
+  },
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "deepwatch": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
   "engines": {
     "node": ">=24"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "check-pack": "node scripts/check-pack.js"
   },
   "devDependencies": {
     "@types/node": "24.19.5",

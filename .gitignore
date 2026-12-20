@@ -2,3 +2,5 @@ node_modules/
 .deepwatch-cache/
 report.json
 report.csv
+dist/
+*.tgz

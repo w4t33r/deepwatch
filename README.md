@@ -61,11 +61,13 @@ is listed in the `WHY` column and in the JSON report.
 | EPSS score | EPSS x 30 (0-30) |
 | EPSS rose by 0.05 or more in 30 days | +5 |
 | GHSA severity | CRITICAL +20, HIGH +15, MODERATE +8, LOW +3 |
-| Dev-only package (not malware) | minus half |
+| Dev-only package (not malware, not KEV) | minus half |
 
 Missing data is shown as "no data" and adds nothing; it is never read as "low risk".
 Malware in a dev dependency keeps 100: `npm ci` installs dev dependencies in CI and
-runs their install scripts there.
+runs their install scripts there. A KEV vulnerability in a dev dependency keeps all
+its points too: it is exploited in the wild, and dev tools run on developer machines
+and CI runners. A remote code execution in a dev server, for example, is a dev-time risk.
 
 ## In CI
 

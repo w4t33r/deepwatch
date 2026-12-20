@@ -98,6 +98,20 @@ describe('scoreAdvisory', () => {
     assert.equal(s.score, 7);
   });
 
+  it('does not discount a KEV vulnerability in a dev-only package', () => {
+    const advisory = adv({ id: 'A', cves: ['CVE-1-KEV'], severity: 'MODERATE' });
+    const dev = scoreAdvisory(advisory, { ...prod, dev: true }, intel);
+    assert.deepEqual(points(dev.reasons), [
+      'in CISA KEV since 2021-12-10 50',
+      'used in ransomware campaigns 10',
+      'EPSS 0.90 (top 0.1%) 27',
+      'MODERATE 8',
+      'dev-only, no discount: exploited in the wild 0',
+    ]);
+    assert.equal(dev.score, 95);
+    assert.equal(dev.score, scoreAdvisory(advisory, prod, intel).score);
+  });
+
   it('takes the strongest signal when an advisory has several CVEs', () => {
     const s = scoreAdvisory(adv({ id: 'A', cves: ['CVE-3-LOW', 'CVE-1-KEV'] }), prod, intel);
     assert.equal(s.kev?.cve, 'CVE-1-KEV');

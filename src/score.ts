@@ -80,8 +80,11 @@ const EPSS_RISING_POINTS = 5;
  * Score one advisory for one installed package. Every point comes with a reason.
  *
  * Malware is 100 regardless of anything else, dev-only included: `npm ci` installs dev
- * dependencies in CI and runs their scripts there. For ordinary vulnerabilities a
- * dev-only package loses half its points, since it does not ship to production.
+ * dependencies in CI and runs their scripts there. A KEV vulnerability keeps all its
+ * points in a dev-only package too: it is exploited in the wild, and dev tools run on
+ * developer machines and CI runners (a dev server RCE is a dev-time risk). Other
+ * vulnerabilities in a dev-only package lose half their points, since they do not ship
+ * to production.
  */
 export function scoreAdvisory(
   adv: Advisory,
@@ -148,7 +151,9 @@ export function scoreAdvisory(
   }
 
   let score = reasons.reduce((sum, r) => sum + r.points, 0);
-  if (pkg.dev && score > 0) {
+  if (pkg.dev && kev) {
+    reasons.push({ text: 'dev-only, no discount: exploited in the wild', points: 0 });
+  } else if (pkg.dev && score > 0) {
     const cut = Math.ceil(score / 2);
     reasons.push({ text: 'dev-only dependency', points: -cut });
     score -= cut;

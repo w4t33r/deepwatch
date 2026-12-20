@@ -18,23 +18,42 @@ interface Line {
  * reads it could hide a package, so anything unexpected stops the scan.
  */
 export function parseYaml(source: string, what = 'YAML'): YamlValue {
-  return new YamlParser(source, what).parse();
+  const docs = parseYamlDocuments(source, what);
+  if (docs.length > 1) throw new InputError(`${what}: expected one YAML document, found ${docs.length}`);
+  return docs[0] ?? null;
+}
+
+/**
+ * Every document of a YAML stream: `---` at column 0 starts a new one, `...` ends
+ * one. Documents with no content are left out.
+ */
+export function parseYamlDocuments(source: string, what = 'YAML'): YamlValue[] {
+  const docs: Line[][] = [[]];
+  source.split(/\r?\n/).forEach((raw, i) => {
+    const marker = /^(---|\.\.\.)(\s+#.*)?\s*$/.exec(raw);
+    if (marker) {
+      if (docs.at(-1)!.length > 0) docs.push([]);
+      return;
+    }
+    if (raw.startsWith('---') || raw.startsWith('...')) {
+      throw new InputError(`${what}: line ${i + 1}: content after a document marker is not supported`);
+    }
+    const body = raw.replace(/^ */, '');
+    if (body === '' || body.startsWith('#')) return;
+    if (body.startsWith('\t')) throw new InputError(`${what}: line ${i + 1}: tab in indentation`);
+    docs.at(-1)!.push({ no: i + 1, indent: raw.length - body.length, text: body.replace(/\s+$/, '') });
+  });
+  return docs.filter((lines) => lines.length > 0).map((lines) => new YamlParser(lines, what).parse());
 }
 
 class YamlParser {
-  readonly #lines: Line[] = [];
+  readonly #lines: Line[];
   readonly #what: string;
   #at = 0;
 
-  constructor(source: string, what: string) {
+  constructor(lines: Line[], what: string) {
+    this.#lines = lines;
     this.#what = what;
-    source.split(/\r?\n/).forEach((raw, i) => {
-      const body = raw.replace(/^ */, '');
-      if (body === '' || body.startsWith('#')) return;
-      if (body.startsWith('\t')) this.#fail(i + 1, 'tab in indentation');
-      if (body === '---' && raw === body) return;
-      this.#lines.push({ no: i + 1, indent: raw.length - body.length, text: body.replace(/\s+$/, '') });
-    });
   }
 
   parse(): YamlValue {

@@ -51,14 +51,17 @@ async function fetchBody<T>(
   throw new ServiceError(`${url}: ${lastError}`, lastStatus);
 }
 
-/** Fetch a JSON document. A body that is not JSON is a ServiceError. */
+/**
+ * Fetch a JSON document. A body that is not JSON is a ServiceError. Sends
+ * `accept: application/json` unless the caller set its own accept header.
+ */
 export function fetchJson(
   url: string,
   init: RequestInit = {},
   opts: HttpOptions = {},
 ): Promise<unknown> {
   const headers = new Headers(init.headers);
-  headers.set('accept', 'application/json');
+  if (!headers.has('accept')) headers.set('accept', 'application/json');
   return fetchBody(url, { ...init, headers }, opts, async (res) => {
     try {
       return await res.json();

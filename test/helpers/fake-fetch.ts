@@ -4,6 +4,8 @@ export interface Call {
   url: string;
   method: string;
   body: unknown;
+  /** The request's accept header, if any. */
+  accept?: string;
 }
 
 /** `body` is sent as JSON, `raw` as text, `bytes` as is. */
@@ -30,6 +32,8 @@ export function fakeFetch(handler: (call: Call) => Reply): { fetch: FetchFn; cal
       method: init?.method ?? 'GET',
       body: text === undefined ? undefined : JSON.parse(text),
     };
+    const accept = new Headers(init?.headers).get('accept');
+    if (accept !== null) call.accept = accept;
     calls.push(call);
     const reply = handler(call);
     if (reply instanceof Error) throw reply;

@@ -1,0 +1,46 @@
+{
+  "title": "CISA Catalog of Known Exploited Vulnerabilities",
+  "catalogVersion": "2026.12.18",
+  "dateReleased": "2026-12-18T19:46:51.5617Z",
+  "count": 4,
+  "vulnerabilities": [
+    {
+      "cveID": "CVE-2021-44228",
+      "vendorProject": "Apache",
+      "product": "Log4j2",
+      "vulnerabilityName": "Apache Log4j2 Remote Code Execution Vulnerability",
+      "dateAdded": "2021-12-10",
+      "shortDescription": "Synthetic fixture record.",
+      "requiredAction": "Apply updates per vendor instructions.",
+      "dueDate": "2021-12-24",
+      "knownRansomwareCampaignUse": "Known",
+      "forensicTriage": "No",
+      "notes": "",
+      "cwes": ["CWE-20", "CWE-400", "CWE-502"]
+    },
+    {
+      "cveID": "CVE-2026-152070",
+      "vendorProject": "Example",
+      "product": "Example Backup",
+      "vulnerabilityName": "Example Backup Improper Authorization Vulnerability",
+      "dateAdded": "2026-12-18",
+      "shortDescription": "Synthetic fixture record with a six-digit CVE number.",
+      "requiredAction": "Apply mitigations per vendor instructions.",
+      "dueDate": "2027-01-01",
+      "knownRansomwareCampaignUse": "Unknown",
+      "forensicTriage": "No",
+      "notes": "",
+      "cwes": ["CWE-863"]
+    },
+    {
+      "cveID": "not-a-cve",
+      "dateAdded": "2026-01-01",
+      "knownRansomwareCampaignUse": "Unknown"
+    },
+    {
+      "cveID": "CVE-2020-0001",
+      "dateAdded": "yesterday",
+      "knownRansomwareCampaignUse": "Known"
+    }
+  ]
+}

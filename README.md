@@ -3,20 +3,21 @@
 osv-scanner tells you what is vulnerable. deepwatch tells you what to fix first, and
 which package looks like it was just hijacked.
 
-It is built to run in CI **before** `npm ci` / `pnpm install`: it reads only the
+It is built to run in CI **before** `npm ci` / `pnpm install` / `yarn install` /
+`bun install`: it reads only the
 lockfile and registry metadata, and never installs or runs a dependency.
 
-> Status: early work. Works today: `package-lock.json` (v2/v3), OSV advisories,
+> Status: early work. Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
 > CISA KEV, EPSS with a 30-day trend, registry hijack signals, an explainable score,
-> table/JSON/CSV output and CI exit codes. `pnpm-lock.yaml` and an allowlist are next.
+> table/JSON/CSV output and CI exit codes. An allowlist is next.
 
 ## Usage
 
 Requires Node.js 24 or newer. There is no build step and no runtime dependency.
 
 ```sh
-node src/cli.ts scan                          # ./package-lock.json
-node src/cli.ts scan path/to/package-lock.json --json report.json --csv report.csv
+node src/cli.ts scan                          # the lockfile in the current folder
+node src/cli.ts scan path/to/pnpm-lock.yaml --json report.json --csv report.csv
 node src/cli.ts scan --fail-on 40             # fail on any score >= 40
 node src/cli.ts update                        # refresh the KEV/EPSS cache
 ```
@@ -36,6 +37,26 @@ the reasons of the top advisory, separated by `|`. `FIX` is one version that clo
 every advisory of the package; `remove` means malware with no clean version.
 Packages from git, local files or plain URLs are not checked (an advisory for a
 registry name does not apply to them) and are listed in a warning.
+
+## Lockfiles
+
+| Lockfile | Versions | Dev / optional |
+| --- | --- | --- |
+| `package-lock.json`, `npm-shrinkwrap.json` | lockfileVersion 2 and 3 (npm 7+) | from the lockfile |
+| `pnpm-lock.yaml` | lockfileVersion 9 (pnpm 9+) and 6 (pnpm 8) | from the graph (9), from the lockfile (6) |
+| `yarn.lock` | Yarn 1 and Yarn 2+ | not recorded: all treated as production, with a warning |
+| `bun.lock` | lockfileVersion 0-3 (Bun 1.2+) | from the graph |
+
+Without an argument, `scan` uses the lockfile in the current folder, and stops with
+exit code `2` if there are lockfiles of two package managers. The binary `bun.lockb`
+is not read: `bun install --save-text-lockfile --frozen-lockfile --lockfile-only`
+writes `bun.lock` next to it. pnpm 7 and older (lockfileVersion 5) are not supported.
+
+The YAML of `pnpm-lock.yaml` and Yarn 2+ is read by a strict parser of the subset
+those tools write: anchors, tags, duplicate keys or odd indentation stop the scan
+with exit code `2` rather than risk a package going unread.
+
+## Options
 
 | Option | Meaning |
 | --- | --- |
@@ -98,7 +119,10 @@ the abbreviated packument for the comparison, and only uploads within the cooldo
 get the full packument for an exact publish time. Results are cached by tarball URL,
 since a published version never changes, so a repeat scan makes almost no registry
 requests. Packages are checked on the registry they were resolved from; a private
-registry that refuses access is listed in a warning, not flagged. Only the fields
+registry that refuses access is listed in a warning, not flagged. pnpm, Yarn 2+ and
+Bun do not record the registry of a package, so npmjs is assumed: when npmjs has
+no package of that name at all (a private package), that is a warning too, and only
+a missing version of a package npmjs knows counts as removed. Only the fields
 above are kept; maintainer names and e-mails are never stored.
 
 ## In CI
@@ -107,7 +131,7 @@ Run deepwatch before installing dependencies, and keep the KEV/EPSS cache betwee
 
 ```sh
 node deepwatch/src/cli.ts update                 # once a day, or when the cache is empty
-node deepwatch/src/cli.ts scan package-lock.json --offline --json report.json
+node deepwatch/src/cli.ts scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
 ```
 
@@ -131,7 +155,6 @@ a CVE, so a clean lockfile needs no cache at all.
 ## Planned
 
 - An allowlist file with reasons and expiry dates, for accepted risk.
-- `pnpm-lock.yaml`.
 - SARIF output.
 - More hijack signals: publish bursts, provenance from a different repo or workflow,
   typosquat names.

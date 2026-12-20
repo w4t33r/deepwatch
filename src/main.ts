@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel } from './intel/cache.ts';
+import { findLockfile } from './lockfile/index.ts';
 import { renderCsv, renderTable, summaryLine } from './report.ts';
 import { scan } from './scan.ts';
 import { parseFailOn } from './score.ts';
@@ -25,7 +26,7 @@ export interface Deps {
 }
 
 export const USAGE = `Usage:
-  deepwatch scan [lockfile] [options]   check a lockfile (default: package-lock.json)
+  deepwatch scan [lockfile] [options]   check a lockfile (default: the one in the current folder)
   deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
 
 Options for scan:
@@ -99,7 +100,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
   }
 
   const report = await scan({
-    lockfile: positionals[0] ?? 'package-lock.json',
+    lockfile: positionals[0] ?? (await findLockfile(process.cwd())),
     failOn: parseFailOn(values['fail-on']),
     cooldownHours,
     cacheDir: values['cache-dir'],

@@ -221,10 +221,10 @@ describe('deepwatch scan', () => {
     assert.match(stderr, /deepwatch update/);
   });
 
-  it('exits 2 on an unsupported lockfile', async () => {
-    const { code, stderr } = await run(['scan', 'pnpm-lock.yaml']);
+  it('exits 2 on a binary bun.lockb and says how to get bun.lock', async () => {
+    const { code, stderr } = await run(['scan', 'bun.lockb']);
     assert.equal(code, 2);
-    assert.match(stderr, /lockfile not found|not supported/);
+    assert.match(stderr, /--save-text-lockfile/);
   });
 });
 

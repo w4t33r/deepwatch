@@ -178,11 +178,51 @@ describe('buildFindings', () => {
     assert.deepEqual(failing(15), ['evil', 'kev-pkg', 'plain']);
     assert.deepEqual(failing(16), ['evil', 'kev-pkg']);
   });
+
+  describe('with hijack signals', () => {
+    const signals = new Map([
+      [
+        'clean@1.0.0',
+        [
+          { text: 'published 3 h ago', points: 20 },
+          { text: 'new install script: postinstall "node x.js"', points: 40 },
+        ],
+      ],
+      ['plain@1.0.0', [{ text: 'published 3 h ago', points: 20 }]],
+    ]);
+    const build = (failOn: Parameters<typeof buildFindings>[4]) =>
+      buildFindings(pkgs, byPackage, advisories, intel, failOn, signals);
+
+    it('adds packages that have signals but no advisories, scored by the signals', () => {
+      const clean = build('suspect').find((f) => f.name === 'clean');
+      assert.equal(clean?.score, 60);
+      assert.equal(clean?.hijackScore, 60);
+      assert.deepEqual(clean?.advisories, []);
+      assert.equal(clean?.fix, undefined);
+    });
+
+    it('takes the higher of the advisory and hijack scores', () => {
+      const plain = build('suspect').find((f) => f.name === 'plain');
+      assert.equal(plain?.score, 20);
+      assert.equal(plain?.hijackScore, 20);
+      assert.equal(plain?.signals.length, 1);
+    });
+
+    it('suspect fails on malware, KEV, or 50+ hijack points', () => {
+      const failing = build('suspect').filter((f) => f.failing).map((f) => f.name);
+      assert.deepEqual(failing, ['evil', 'kev-pkg', 'clean']);
+      assert.deepEqual(
+        build('kev').filter((f) => f.failing).map((f) => f.name),
+        ['evil', 'kev-pkg'],
+      );
+    });
+  });
 });
 
 describe('--fail-on', () => {
   it('parses names and scores', () => {
     assert.equal(parseFailOn('kev'), 'kev');
+    assert.equal(parseFailOn('suspect'), 'suspect');
     assert.equal(parseFailOn('40'), 40);
   });
 
@@ -193,6 +233,6 @@ describe('--fail-on', () => {
   });
 
   it('kev also fails on malware', () => {
-    assert.equal(isFailing({ malicious: true, kev: false, score: 100 }, 'kev'), true);
+    assert.equal(isFailing({ malicious: true, kev: false, score: 100, hijackScore: 0 }, 'kev'), true);
   });
 });

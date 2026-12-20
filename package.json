@@ -16,13 +16,13 @@
     "bun",
     "ci"
   ],
-  "homepage": "https://github.com/w4t33r/deepwatch#readme",
+  "homepage": "https://github.com/w4t33r/deepwatch-cli#readme",
   "bugs": {
-    "url": "https://github.com/w4t33r/deepwatch/issues"
+    "url": "https://github.com/w4t33r/deepwatch-cli/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/w4t33r/deepwatch.git"
+    "url": "git+https://github.com/w4t33r/deepwatch-cli.git"
   },
   "license": "MIT",
   "type": "module",

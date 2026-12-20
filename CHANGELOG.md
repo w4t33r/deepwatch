@@ -7,6 +7,11 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Fixed
+
+- Package metadata links to the renamed repository, w4t33r/deepwatch-cli.
+- The GitHub Actions example in the README checks out the repository first.
+
 ## [0.1.0] - 2026-12-20
 
 First release.
@@ -27,5 +32,5 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/w4t33r/deepwatch/releases/tag/v0.1.0
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/w4t33r/deepwatch-cli/releases/tag/v0.1.0

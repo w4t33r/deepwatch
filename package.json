@@ -1,5 +1,5 @@
 {
-  "name": "deepwatch",
+  "name": "deepwatch-cli",
   "version": "0.1.0",
   "description": "Check npm, pnpm, Yarn and Bun lockfiles before install: what to fix first, and which package looks freshly hijacked",
   "keywords": [
@@ -27,7 +27,8 @@
   "license": "MIT",
   "type": "module",
   "bin": {
-    "deepwatch": "dist/cli.js"
+    "deepwatch": "dist/cli.js",
+    "deepwatch-cli": "dist/cli.js"
   },
   "files": [
     "dist",

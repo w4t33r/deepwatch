@@ -228,6 +228,17 @@ describe('deepwatch scan', () => {
   });
 });
 
+describe('deepwatch --version', () => {
+  it('prints the package.json version', async () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+    for (const flag of ['--version', '-v', 'version']) {
+      const { code, stdout } = await run([flag]);
+      assert.equal(code, 0);
+      assert.equal(stdout, `${pkg.version}\n`);
+    }
+  });
+});
+
 describe('deepwatch update', () => {
   it('downloads KEV and EPSS and reports what it got', async () => {
     const { code, stdout } = await run(['update']);

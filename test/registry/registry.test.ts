@@ -125,12 +125,32 @@ describe('checkRegistry', () => {
   });
 
   it('flags a version removed from npmjs, and re-checks it every run', async () => {
+    const tgz = `${NPM}/victim/-/victim-1.0.1.tgz`;
     const { fetch, calls } = registry(1, (c) => (c.method === 'HEAD' ? { status: 404 } : undefined));
     const opts = await options(fetch);
-    const r = await checkRegistry([pkg('victim', '1.0.1')], opts);
+    const r = await checkRegistry([pkg('victim', '1.0.1', tgz)], opts);
     assert.deepEqual(r.facts.get('victim@1.0.1'), { removed: true });
-    await checkRegistry([pkg('victim', '1.0.1')], opts);
-    assert.equal(calls.length, 2);
+    await checkRegistry([pkg('victim', '1.0.1', tgz)], opts);
+    assert.deepEqual(calls.map((c) => c.method), ['HEAD', 'HEAD']);
+  });
+
+  it('without a registry in the lockfile, flags removal only if npmjs knows the package', async () => {
+    // pnpm, Yarn 2+ and Bun do not record the tarball URL: npmjs is an assumption.
+    const { fetch, calls } = registry(1, (c) => {
+      if (c.method === 'HEAD') return { status: 404 };
+      if (c.url === `${NPM}/@corp%2Fprivate`) return { status: 404 };
+      return undefined;
+    });
+    const { facts, warnings } = await checkRegistry(
+      [pkg('victim', '1.0.1'), pkg('@corp/private', '2.0.0')],
+      await options(fetch),
+    );
+    assert.deepEqual(facts.get('victim@1.0.1'), { removed: true });
+    assert.equal(facts.has('@corp/private@2.0.0'), false);
+    assert.deepEqual(warnings, [
+      'registry check skipped for 1 package(s), no such package on registry.npmjs.org (private? the lockfile does not name its registry): @corp/private@2.0.0',
+    ]);
+    assert.ok(calls.every((c) => c.method === 'HEAD' || c.accept?.startsWith('application/vnd.npm.install-v1+json')));
   });
 
   it('flags a version missing from the packument as removed', async () => {
@@ -188,5 +208,10 @@ describe('checkRegistry', () => {
 describe('tarballUrl', () => {
   it('builds the npmjs URL when the lockfile has none, scoped names included', () => {
     assert.equal(tarballUrl(pkg('@s/n', '1.2.3')), `${NPM}/@s/n/-/n-1.2.3.tgz`);
+  });
+
+  it('maps Yarn 1 registry.yarnpkg.com URLs to npmjs and drops the #sha1 suffix', () => {
+    const resolved = 'https://registry.yarnpkg.com/debug/-/debug-4.3.4.tgz#df8c69a0f0a5c3fb1e4f1d79d07a1e8b1e2f8a3c';
+    assert.equal(tarballUrl(pkg('debug', '4.3.4', resolved)), `${NPM}/debug/-/debug-4.3.4.tgz`);
   });
 });

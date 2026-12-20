@@ -71,7 +71,9 @@ interface Cache {
  * Collect registry facts for registry packages, metadata only (nothing is downloaded
  * or installed). Three steps, so most packages cost one HEAD request:
  *
- * 1. HEAD the tarball. 404/410 on registry.npmjs.org means the version was removed.
+ * 1. HEAD the tarball. 404/410 on registry.npmjs.org means the version was removed,
+ *    unless the lockfile did not name a registry (pnpm, Yarn 2+, Bun) and npmjs has no
+ *    such package at all: then it most likely comes from a private registry.
  *    A tarball older than `compareDays` is old: nothing more to check.
  * 2. Recent ones: the abbreviated packument (versions with install-script flag, size,
  *    provenance) to compare with the previous version. If an install hook is new, the
@@ -108,6 +110,9 @@ export async function checkRegistry(
         const found = await inspect(pkg, tarball, opts, cooldownMs, compareMs);
         if (found === 'no-access') return note('no access (private registry?)', id);
         if (found === 'not-found') return note('not found on their registry', id);
+        if (found === 'not-on-npmjs') {
+          return note('no such package on registry.npmjs.org (private? the lockfile does not name its registry)', id);
+        }
         facts.set(id, found);
         if (!found.removed) cache.entries[tarball] = found;
       } catch (err) {
@@ -132,11 +137,15 @@ async function inspect(
   opts: RegistryOptions,
   cooldownMs: number,
   compareMs: number,
-): Promise<RegistryFacts | 'no-access' | 'not-found'> {
+): Promise<RegistryFacts | 'no-access' | 'not-found' | 'not-on-npmjs'> {
   const onNpmjs = tarball.startsWith(`${NPMJS}/`);
   const head = await fetchHead(tarball, opts.http);
   if (head.status === 401 || head.status === 403) return 'no-access';
-  if (head.status === 404 || head.status === 410) return onNpmjs ? { removed: true } : 'not-found';
+  if (head.status === 404 || head.status === 410) {
+    if (!onNpmjs) return 'not-found';
+    if (!namesRegistry(pkg) && !(await packageExists(pkg.name, opts))) return 'not-on-npmjs';
+    return { removed: true };
+  }
   if (head.status >= 400) {
     throw new ServiceError(`${tarball}: HTTP ${head.status}`, head.status);
   }
@@ -198,9 +207,35 @@ function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
   return facts;
 }
 
-/** The tarball URL from the lockfile, or the npmjs one when the lockfile omits it. */
+/** Whether the lockfile recorded where the tarball comes from, rather than us assuming npmjs. */
+function namesRegistry(pkg: Pick<LockedPackage, 'resolved'>): boolean {
+  return pkg.resolved?.startsWith('http') === true;
+}
+
+/** Whether npmjs knows the package name at all: 404 on the packument means no. */
+async function packageExists(name: string, opts: RegistryOptions): Promise<boolean> {
+  try {
+    await fetchJson(`${NPMJS}/${encodeName(name)}`, { headers: { accept: CORGI } }, {
+      timeoutMs: PACKUMENT_TIMEOUT_MS,
+      ...opts.http,
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof ServiceError && (err.status === 404 || err.status === 410)) return false;
+    throw err;
+  }
+}
+
+/**
+ * The tarball URL from the lockfile, or the npmjs one when the lockfile omits it.
+ * registry.yarnpkg.com (Yarn 1) is an alias of npmjs, and its `#sha1` suffix is not
+ * part of the URL: both are normalized so one package is checked and cached once.
+ */
 export function tarballUrl(pkg: Pick<LockedPackage, 'name' | 'version' | 'resolved'>): string {
-  if (pkg.resolved?.startsWith('http')) return pkg.resolved;
+  if (namesRegistry(pkg)) {
+    const url = (pkg.resolved as string).replace(/#.*$/, '');
+    return url.replace(/^https?:\/\/registry\.yarnpkg\.com\//, `${NPMJS}/`);
+  }
   const base = pkg.name.slice(pkg.name.lastIndexOf('/') + 1);
   return `${NPMJS}/${pkg.name}/-/${base}-${pkg.version}.tgz`;
 }

@@ -7,6 +7,7 @@ export type FetchFn = typeof fetch;
 export interface HttpOptions {
   /** Injected in tests to serve recorded responses. */
   fetch?: FetchFn;
+  /** Per attempt, body download included. */
   timeoutMs?: number;
   /** Total attempts, first one included. */
   attempts?: number;
@@ -15,43 +16,64 @@ export interface HttpOptions {
 }
 
 /**
- * Fetch JSON with a per-attempt timeout. Retries network errors, 429 and 5xx;
- * other statuses fail at once. Every failure becomes a ServiceError.
+ * Fetch and read the body with a per-attempt timeout. Retries network errors, 429 and
+ * 5xx; other statuses fail at once. Every failure becomes a ServiceError; an HTTP failure
+ * carries its status.
  */
-export async function fetchJson(
+async function fetchBody<T>(
   url: string,
-  init: RequestInit = {},
-  opts: HttpOptions = {},
-): Promise<unknown> {
+  init: RequestInit,
+  opts: HttpOptions,
+  read: (res: Response) => Promise<T>,
+): Promise<T> {
   const doFetch = opts.fetch ?? fetch;
   const attempts = opts.attempts ?? 3;
   const backoffMs = opts.backoffMs ?? 500;
-  const headers = new Headers(init.headers);
-  headers.set('accept', 'application/json');
 
   let lastError = '';
+  let lastStatus: number | undefined;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     if (attempt > 1) await sleep(backoffMs * 2 ** (attempt - 2));
     let res: Response;
     try {
-      res = await doFetch(url, {
-        ...init,
-        headers,
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
-      });
+      res = await doFetch(url, { ...init, signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000) });
     } catch (err) {
       lastError = (err as Error).message;
+      lastStatus = undefined;
       continue;
     }
-    if (res.ok) {
-      try {
-        return await res.json();
-      } catch (err) {
-        throw new ServiceError(`${url}: response is not valid JSON: ${(err as Error).message}`);
-      }
-    }
+    if (res.ok) return read(res);
     lastError = `HTTP ${res.status}`;
+    lastStatus = res.status;
     if (res.status !== 429 && res.status < 500) break;
   }
-  throw new ServiceError(`${url}: ${lastError}`);
+  throw new ServiceError(`${url}: ${lastError}`, lastStatus);
+}
+
+/** Fetch a JSON document. A body that is not JSON is a ServiceError. */
+export function fetchJson(
+  url: string,
+  init: RequestInit = {},
+  opts: HttpOptions = {},
+): Promise<unknown> {
+  const headers = new Headers(init.headers);
+  headers.set('accept', 'application/json');
+  return fetchBody(url, { ...init, headers }, opts, async (res) => {
+    try {
+      return await res.json();
+    } catch (err) {
+      throw new ServiceError(`${url}: response is not valid JSON: ${(err as Error).message}`);
+    }
+  });
+}
+
+/** Fetch a file as raw bytes (e.g. a .csv.gz). */
+export function fetchBytes(url: string, opts: HttpOptions = {}): Promise<Uint8Array> {
+  return fetchBody(url, {}, opts, async (res) => {
+    try {
+      return new Uint8Array(await res.arrayBuffer());
+    } catch (err) {
+      throw new ServiceError(`${url}: download failed: ${(err as Error).message}`);
+    }
+  });
 }

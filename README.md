@@ -146,18 +146,28 @@ version before it on the registry, and looks for what a takeover tends to change
 | --- | --- |
 | The version was removed from the npm registry (npm removes malware) | +60 |
 | A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
+| An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), new or changed since the previous version | +30 |
 | No provenance, while the previous version had it | +30 |
 | Provenance names another repository or workflow than the previous version's | +30 |
 | The first release by an npm account that published no earlier version (within the cooldown) | +25 |
 | A new dependency in a patch or minor release (a breaking release may add them) | +25 |
 | Unpacked size grew 5x or more, and by at least 100 KB | +25 |
 | Published less than `--cooldown` hours ago (default 72) | +20 |
+| The first release of the package in more than a year (within the cooldown) | +20 |
+| Two or more other release versions published within 24 hours of it (within the cooldown) | +15 |
 
 The signals add up to a hijack score, capped at 100; a package's score is the higher
 of its advisory score and its hijack score. `--fail-on suspect` fails from 50: a
 removal, or two signals together such as a fresh release with a new install script,
 or a new dependency from a new publisher (event-stream 3.3.6 added flatmap-stream).
-A fresh release alone (20) is reported but does not fail. Dev dependencies get no
+A fresh release alone (20) is reported but does not fail, nor does a fresh burst (35).
+A revival counts the time since the package last published any version, so a backport
+to an old release line is not one; coa 2.0.3 came three years after 2.0.2, with a new
+install script. The install command check reads only the command in `package.json`,
+for every recent version with an install script, not only new ones; a risky command the
+previous version had verbatim is shown with no points, so a package that has always
+installed that way does not fail on every fresh release, while a hook rewritten into a
+payload still does (+30 with `fresh` is 50). Dev dependencies get no
 discount here: CI installs them and runs their install scripts. The text of a new
 install script is shown with control characters stripped, so it cannot inject
 terminal escape sequences.
@@ -169,7 +179,7 @@ signature (npm does that when the version is published).
 
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
 the abbreviated packument for the comparison, plus both attestations when both
-versions have provenance; only uploads within the cooldown get the full packument for
+versions have provenance, and their own manifest when they have an install script; only uploads within the cooldown get the full packument for
 an exact publish time and the publishers. Results are cached by tarball URL,
 since a published version never changes, so a repeat scan makes almost no registry
 requests. Packages are checked on the registry they were resolved from; a private

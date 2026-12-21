@@ -91,6 +91,7 @@ describe('inspect', () => {
       'new-install-script',
       'new-publisher',
       'new-dependency',
+      'publish-burst',
     ]);
     const r = result.registry;
     assert.equal(r.status, 'published');

@@ -12,6 +12,7 @@ import { allowedRegistries, lockfileSignals, manifestSpecs, normalizeBase } from
 import {
   asScanned,
   lookup,
+  nearbyVersions,
   packageExists,
   type PackageDocs,
   type ProvenanceSource,
@@ -100,7 +101,6 @@ export interface Inspection {
 }
 
 const NPMJS = 'https://registry.npmjs.org';
-const DAY_MS = 86_400_000;
 
 export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const now = opts.now ?? (() => new Date());
@@ -263,14 +263,7 @@ function registryView(
     const at = time[prev];
     view.previous = { version: prev, ...(typeof at === 'string' && { publishedAt: at }) };
   }
-  const t0 = Date.parse(facts.publishedAt ?? '');
-  if (!Number.isNaN(t0)) {
-    view.nearby = Object.entries(time)
-      .filter(([v, t]) => v !== version && v !== 'created' && v !== 'modified' && typeof t === 'string')
-      .map(([v, t]) => ({ version: v, publishedAt: t as string }))
-      .filter((n) => Math.abs(Date.parse(n.publishedAt) - t0) <= DAY_MS)
-      .sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt));
-  }
+  if (facts.publishedAt) view.nearby = nearbyVersions(time, version);
   const raw = (v: string | undefined) => (v !== undefined && isObject(docs.versions[v]) ? docs.versions[v] : {});
   const current = raw(version);
   if (typeof current['deprecated'] === 'string') view.deprecated = current['deprecated'];

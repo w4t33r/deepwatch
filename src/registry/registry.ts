@@ -6,6 +6,7 @@ import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
 import { mapLimit } from '../pool.ts';
 import { compareVersions } from '../semver.ts';
 import type { LockedPackage } from '../types.ts';
+import { riskyScripts, type RiskyScript } from './scripts.ts';
 
 /** What the registry says about one published version. */
 export interface VersionFacts {
@@ -46,6 +47,19 @@ export interface RegistryFacts {
   previous?: VersionFacts;
   /** Install hooks that the current version adds, e.g. { postinstall: "node setup.js" }. */
   newScripts?: Record<string, string>;
+  /** Install hooks whose command looks like a payload (see scripts.ts), new or not. */
+  riskyScripts?: RiskyScript[];
+  /**
+   * Other release versions published within 24 hours of this one; looked up within the
+   * cooldown. A takeover often publishes several lines at once (ua-parser-js 0.7.29,
+   * 0.8.0 and 1.0.0).
+   */
+  burst?: number;
+  /**
+   * Days since the package last published any version before this one; looked up within
+   * the cooldown. Takeovers favour abandoned packages (coa 2.0.3 came after three years).
+   */
+  dormantDays?: number;
   /**
    * The npm account that published this version never published an earlier one. Only
    * this flag is kept, never the account's name; looked up within the cooldown.
@@ -72,9 +86,10 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 2: dependency names, provenance source and the new-publisher flag. */
-const CACHE_VERSION = 2;
+/** 3: risky install scripts, publish bursts and the time since the last release. */
+const CACHE_VERSION = 3;
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'] as const;
 const CORGI = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8';
 const PACKUMENT_TIMEOUT_MS = 120_000;
@@ -225,12 +240,20 @@ export async function lookup(
     if (before && previous) previous.provenanceSource = before;
   }
 
-  const isNew = current.hasInstallScript && !previous?.hasInstallScript;
-  if (isNew || (deep && current.hasInstallScript)) {
+  if (current.hasInstallScript) {
     docs.scripts.current = await installHooks(base, pkg.name, pkg.version, opts);
-    if (isNew) facts.newScripts = docs.scripts.current;
+    if (!previous?.hasInstallScript) facts.newScripts = docs.scripts.current;
+    const risky = riskyScripts(docs.scripts.current);
+    if (risky.length > 0) {
+      // Only a risky command that is new or changed counts: compare with the previous version.
+      if (previous?.hasInstallScript) {
+        docs.scripts.previous = await hooksIfReadable(base, pkg.name, previous.version, opts);
+        for (const r of risky) if (docs.scripts.previous?.[r.hook] === r.command) r.unchanged = previous.version;
+      }
+      facts.riskyScripts = risky;
+    }
   }
-  if (deep && previous?.hasInstallScript) {
+  if (deep && previous?.hasInstallScript && docs.scripts.previous === undefined) {
     docs.scripts.previous = await installHooks(base, pkg.name, previous.version, opts);
   }
 
@@ -241,8 +264,15 @@ export async function lookup(
       { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http },
     );
     docs.full = full;
-    const time = isObject(full) && isObject(full['time']) ? full['time'][pkg.version] : undefined;
-    if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) facts.publishedAt = time;
+    const times = isObject(full) && isObject(full['time']) ? full['time'] : {};
+    const time = times[pkg.version];
+    if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) {
+      facts.publishedAt = time;
+      const burst = nearbyVersions(times, pkg.version).filter((n) => !n.version.includes('-')).length;
+      if (burst > 0) facts.burst = burst;
+      const dormant = daysSinceLastRelease(times, pkg.version);
+      if (dormant !== undefined) facts.dormantDays = dormant;
+    }
     if (isFirstByPublisher(full, pkg.version)) facts.newPublisher = true;
   }
   return deep ? { facts, docs } : { facts };
@@ -295,10 +325,59 @@ export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, c
     return { ...(facts.uploadedAt !== undefined && { uploadedAt: facts.uploadedAt }), old: true };
   }
   if (age >= cooldownHours * HOUR_MS) {
-    const { publishedAt: _published, newPublisher: _publisher, ...rest } = facts;
+    const { publishedAt: _p, newPublisher: _n, burst: _b, dormantDays: _d, ...rest } = facts;
     return rest;
   }
   return facts;
+}
+
+/**
+ * Other versions published within 24 hours of `version`, from a full packument's `time`,
+ * oldest first. Prereleases are included here; callers that count a burst leave them out.
+ */
+export function nearbyVersions(
+  time: Readonly<Record<string, unknown>>,
+  version: string,
+): Array<{ version: string; publishedAt: string }> {
+  const t0 = Date.parse(String(time[version]));
+  if (Number.isNaN(t0)) return [];
+  return Object.entries(time)
+    .filter(([v, t]) => v !== version && v !== 'created' && v !== 'modified' && typeof t === 'string')
+    .map(([v, t]) => ({ version: v, publishedAt: t as string }))
+    .filter((n) => Math.abs(Date.parse(n.publishedAt) - t0) <= DAY_MS)
+    .sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt));
+}
+
+/**
+ * Whole days between `version` and the latest release of any version before it, by publish
+ * time rather than by version number: a backport to an old line is not a revival.
+ * Undefined for a first release or when the times are missing.
+ */
+export function daysSinceLastRelease(time: Readonly<Record<string, unknown>>, version: string): number | undefined {
+  const t0 = Date.parse(String(time[version]));
+  if (Number.isNaN(t0)) return undefined;
+  let last = -Infinity;
+  for (const [v, t] of Object.entries(time)) {
+    if (v === version || v === 'created' || v === 'modified') continue;
+    const at = Date.parse(String(t));
+    if (!Number.isNaN(at) && at < t0 && at > last) last = at;
+  }
+  return last === -Infinity ? undefined : Math.floor((t0 - last) / DAY_MS);
+}
+
+/** installHooks, or undefined when the registry will not serve that manifest (4xx). */
+async function hooksIfReadable(
+  base: string,
+  name: string,
+  version: string,
+  opts: RegistryOptions,
+): Promise<Record<string, string> | undefined> {
+  try {
+    return await installHooks(base, name, version, opts);
+  } catch (err) {
+    if (err instanceof ServiceError && err.status !== undefined && err.status < 500) return undefined;
+    throw err;
+  }
 }
 
 /** The install hooks of one version, from its manifest. */

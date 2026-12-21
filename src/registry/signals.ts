@@ -6,13 +6,21 @@ import type { RegistryFacts } from './registry.ts';
 export const SIGNAL_POINTS = {
   removed: 60,
   newInstallScript: 40,
+  riskyInstallScript: 30,
   provenanceDropped: 30,
   provenanceSourceChanged: 30,
   newPublisher: 25,
   newDependency: 25,
   sizeJump: 25,
   fresh: 20,
+  dormantRevived: 20,
+  publishBurst: 15,
 } as const;
+
+/** A release after this many days without one counts as a revival. */
+const DORMANT_DAYS = 365;
+/** Other release versions within 24 hours that make a burst. */
+const BURST_MIN = 2;
 
 /** A size jump counts from this ratio and this many added bytes. */
 const SIZE_RATIO = 5;
@@ -45,7 +53,7 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
   }
 
   const { current, previous } = facts;
-  if (!current) return signals;
+  if (!current) return [...signals, ...laterSignals(facts)];
 
   if (current.hasInstallScript && !previous?.hasInstallScript) {
     const hooks = Object.entries(facts.newScripts ?? {});
@@ -113,6 +121,41 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
       points: SIGNAL_POINTS.sizeJump,
     });
   }
+  return [...signals, ...laterSignals(facts)];
+}
+
+/** Signals added in 0.3.0, after the earlier ones so their order in reports stays. */
+function laterSignals(facts: RegistryFacts): Signal[] {
+  const signals: Signal[] = [];
+  if (facts.dormantDays !== undefined && facts.dormantDays > DORMANT_DAYS) {
+    signals.push({
+      code: 'dormant-revived',
+      text: `first release in ${formatDays(facts.dormantDays)}`,
+      points: SIGNAL_POINTS.dormantRevived,
+    });
+  }
+
+  if (facts.burst !== undefined && facts.burst >= BURST_MIN) {
+    signals.push({
+      code: 'publish-burst',
+      text: `${facts.burst} other versions published within 24 h`,
+      points: SIGNAL_POINTS.publishBurst,
+    });
+  }
+
+  // A risky command the previous version had too is shown, but adds nothing: it is not
+  // what changed, and counting it would fail every fresh release of such a package.
+  const risky = facts.riskyScripts ?? [];
+  if (risky.length > 0) {
+    const describe = (r: (typeof risky)[number]) =>
+      `${clean(r.hook, 20)} "${preview(r.command)}" (${r.why}${r.unchanged ? `, unchanged since ${clean(r.unchanged, 40)}` : ''})`;
+    signals.push({
+      code: 'risky-install-script',
+      text: `install script ${risky.map(describe).join(', ')}`,
+      points: risky.some((r) => r.unchanged === undefined) ? SIGNAL_POINTS.riskyInstallScript : 0,
+    });
+  }
+
   return signals;
 }
 
@@ -134,6 +177,10 @@ function formatAge(ms: number): string {
   if (hours < 1) return `${Math.max(1, Math.round(ms / 60_000))} min`;
   if (hours < 48) return `${Math.round(hours)} h`;
   return `${Math.round(hours / 24)} days`;
+}
+
+function formatDays(days: number): string {
+  return days >= 730 ? `${Math.floor(days / 365)} years` : `${Math.round(days / 30)} months`;
 }
 
 function formatBytes(n: number): string {

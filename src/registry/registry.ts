@@ -15,6 +15,18 @@ export interface VersionFacts {
   unpackedSize?: number;
   /** The version carries a provenance attestation (built in CI, linked to a repo). */
   provenance: boolean;
+  /** Names in `dependencies` and `optionalDependencies`; absent when there are none. */
+  dependencies?: string[];
+  /** Where the provenance says it was built. Read only when both versions have provenance. */
+  provenanceSource?: ProvenanceSource;
+}
+
+/** The repository and workflow a provenance attestation names, e.g. github.com/o/r. */
+export interface ProvenanceSource {
+  /** `host/owner/repo`, lowercased, without scheme, `.git` or ref. */
+  repository: string;
+  /** Path of the workflow file, e.g. `.github/workflows/release.yml`. */
+  workflow: string;
 }
 
 export interface RegistryFacts {
@@ -34,6 +46,11 @@ export interface RegistryFacts {
   previous?: VersionFacts;
   /** Install hooks that the current version adds, e.g. { postinstall: "node setup.js" }. */
   newScripts?: Record<string, string>;
+  /**
+   * The npm account that published this version never published an earlier one. Only
+   * this flag is kept, never the account's name; looked up within the cooldown.
+   */
+  newPublisher?: boolean;
 }
 
 export interface RegistryOptions {
@@ -55,7 +72,8 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-const CACHE_VERSION = 1;
+/** 2: dependency names, provenance source and the new-publisher flag. */
+const CACHE_VERSION = 2;
 const HOUR_MS = 3_600_000;
 const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'] as const;
 const CORGI = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8';
@@ -76,9 +94,11 @@ interface Cache {
  *    such package at all: then it most likely comes from a private registry.
  *    A tarball older than `compareDays` is old: nothing more to check.
  * 2. Recent ones: the abbreviated packument (versions with install-script flag, size,
- *    provenance) to compare with the previous version. If an install hook is new, the
- *    single-version document gives its command.
- * 3. Uploads within `cooldownHours`: the full packument for the exact publish time.
+ *    provenance, dependency names) to compare with the previous version. If an install
+ *    hook is new, the single-version document gives its command. If both versions have
+ *    provenance, their attestations give the repository and workflow they were built from.
+ * 3. Uploads within `cooldownHours`: the full packument for the exact publish time, and
+ *    whether this version's publisher published any earlier one.
  *
  * Published versions are immutable, so results are cached by tarball URL for good
  * (removals are re-checked every run). Only the fields above are kept from the
@@ -88,8 +108,6 @@ export async function checkRegistry(
   pkgs: readonly LockedPackage[],
   opts: RegistryOptions,
 ): Promise<RegistryResult> {
-  const cooldownMs = (opts.cooldownHours ?? 72) * HOUR_MS;
-  const compareMs = (opts.compareDays ?? 30) * 24 * HOUR_MS;
   const cache = await readCache(opts.cacheDir);
   const facts = new Map<string, RegistryFacts>();
   const problems = new Map<string, string[]>();
@@ -107,7 +125,7 @@ export async function checkRegistry(
         return;
       }
       try {
-        const found = await inspect(pkg, tarball, opts, cooldownMs, compareMs);
+        const { facts: found } = await lookup(pkg, tarball, opts);
         if (found === 'no-access') return note('no access (private registry?)', id);
         if (found === 'not-found') return note('not found on their registry', id);
         if (found === 'not-on-npmjs') {
@@ -131,20 +149,43 @@ export async function checkRegistry(
   return { facts, warnings };
 }
 
-async function inspect(
+export interface LookupOptions extends RegistryOptions {
+  /**
+   * For `deepwatch inspect`: no age limits (compare with the previous version and read the
+   * full packument however old the upload), install scripts and provenance of both
+   * versions, and the documents themselves in the result.
+   */
+  deep?: boolean;
+}
+
+/** The registry documents a deep lookup read, for display. Not cached. */
+export interface PackageDocs {
+  /** The abbreviated packument's `versions`. */
+  versions: Record<string, unknown>;
+  /** The full packument. */
+  full?: unknown;
+  /** Install hooks of the installed and the previous version, from their manifests. */
+  scripts: { current?: Record<string, string>; previous?: Record<string, string> };
+}
+
+export type Lookup = RegistryFacts | 'no-access' | 'not-found' | 'not-on-npmjs';
+
+/** Registry facts about one package version from `tarball`; see checkRegistry for the steps. */
+export async function lookup(
   pkg: LockedPackage,
   tarball: string,
-  opts: RegistryOptions,
-  cooldownMs: number,
-  compareMs: number,
-): Promise<RegistryFacts | 'no-access' | 'not-found' | 'not-on-npmjs'> {
+  opts: LookupOptions,
+): Promise<{ facts: Lookup; docs?: PackageDocs }> {
+  const deep = opts.deep === true;
+  const cooldownMs = (opts.cooldownHours ?? 72) * HOUR_MS;
+  const compareMs = (opts.compareDays ?? 30) * 24 * HOUR_MS;
   const onNpmjs = tarball.startsWith(`${NPMJS}/`);
   const head = await fetchHead(tarball, opts.http);
-  if (head.status === 401 || head.status === 403) return 'no-access';
+  if (head.status === 401 || head.status === 403) return { facts: 'no-access' };
   if (head.status === 404 || head.status === 410) {
-    if (!onNpmjs) return 'not-found';
-    if (!namesRegistry(pkg) && !(await packageExists(pkg.name, opts))) return 'not-on-npmjs';
-    return { removed: true };
+    if (!onNpmjs) return { facts: 'not-found' };
+    if (!namesRegistry(pkg) && !(await packageExists(pkg.name, opts))) return { facts: 'not-on-npmjs' };
+    return deep ? removedTimeline(pkg, registryBase(pkg.name, tarball), opts) : { facts: { removed: true } };
   }
   if (head.status >= 400) {
     throw new ServiceError(`${tarball}: HTTP ${head.status}`, head.status);
@@ -153,7 +194,7 @@ async function inspect(
   const facts: RegistryFacts = {};
   if (head.lastModified) facts.uploadedAt = head.lastModified;
   const uploaded = head.lastModified ? Date.parse(head.lastModified) : NaN;
-  if (opts.now.getTime() - uploaded > compareMs) return { ...facts, old: true };
+  if (!deep && opts.now.getTime() - uploaded > compareMs) return { facts: { ...facts, old: true } };
 
   const base = registryBase(pkg.name, tarball);
   const corgi = await fetchJson(
@@ -162,8 +203,9 @@ async function inspect(
     { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http },
   );
   const versions = isObject(corgi) && isObject(corgi['versions']) ? corgi['versions'] : {};
+  const docs: PackageDocs = { versions, scripts: {} };
   const current = versionFacts(pkg.version, versions[pkg.version]);
-  if (!current) return onNpmjs ? { ...facts, removed: true } : 'not-found';
+  if (!current) return { facts: onNpmjs ? { ...facts, removed: true } : 'not-found', ...(deep && { docs }) };
   facts.current = current;
 
   const previousVersion = Object.keys(versions)
@@ -173,26 +215,212 @@ async function inspect(
   const previous = previousVersion ? versionFacts(previousVersion, versions[previousVersion]) : undefined;
   if (previous) facts.previous = previous;
 
-  if (current.hasInstallScript && !previous?.hasInstallScript) {
-    const doc = await fetchJson(`${base}/${encodeName(pkg.name)}/${encodeURIComponent(pkg.version)}`, {}, opts.http);
-    const scripts = isObject(doc) && isObject(doc['scripts']) ? doc['scripts'] : {};
-    const hooks: Record<string, string> = {};
-    for (const hook of INSTALL_HOOKS) {
-      if (typeof scripts[hook] === 'string') hooks[hook] = scripts[hook];
-    }
-    facts.newScripts = hooks;
+  // A scan compares sources only when both versions have provenance; inspect shows each.
+  if (deep || (previous?.provenance && current.provenance)) {
+    const [now, before] = await Promise.all([
+      current.provenance ? provenanceSource(versions[pkg.version], base, opts) : undefined,
+      previous?.provenance ? provenanceSource(versions[previous.version], base, opts) : undefined,
+    ]);
+    if (now) current.provenanceSource = now;
+    if (before && previous) previous.provenanceSource = before;
   }
 
-  if (Number.isNaN(uploaded) || opts.now.getTime() - uploaded < cooldownMs) {
+  const isNew = current.hasInstallScript && !previous?.hasInstallScript;
+  if (isNew || (deep && current.hasInstallScript)) {
+    docs.scripts.current = await installHooks(base, pkg.name, pkg.version, opts);
+    if (isNew) facts.newScripts = docs.scripts.current;
+  }
+  if (deep && previous?.hasInstallScript) {
+    docs.scripts.previous = await installHooks(base, pkg.name, previous.version, opts);
+  }
+
+  if (deep || Number.isNaN(uploaded) || opts.now.getTime() - uploaded < cooldownMs) {
     const full = await fetchJson(
       `${base}/${encodeName(pkg.name)}`,
       {},
       { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http },
     );
+    docs.full = full;
     const time = isObject(full) && isObject(full['time']) ? full['time'][pkg.version] : undefined;
     if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) facts.publishedAt = time;
+    if (isFirstByPublisher(full, pkg.version)) facts.newPublisher = true;
+  }
+  return deep ? { facts, docs } : { facts };
+}
+
+/**
+ * A removed version, for `inspect`: npm keeps the publish times of removed versions in the
+ * full packument, and a takeover often publishes several at once (ua-parser-js 0.7.29,
+ * 0.8.0 and 1.0.0). A package removed as a whole has no packument: just `removed`.
+ */
+async function removedTimeline(
+  pkg: LockedPackage,
+  base: string,
+  opts: RegistryOptions,
+): Promise<{ facts: Lookup; docs?: PackageDocs }> {
+  const facts: RegistryFacts = { removed: true };
+  let full: unknown;
+  let corgi: unknown;
+  try {
+    const http = { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http };
+    [corgi, full] = await Promise.all([
+      fetchJson(`${base}/${encodeName(pkg.name)}`, { headers: { accept: CORGI } }, http),
+      fetchJson(`${base}/${encodeName(pkg.name)}`, {}, http),
+    ]);
+  } catch (err) {
+    if (err instanceof ServiceError && (err.status === 404 || err.status === 410)) return { facts };
+    throw err;
+  }
+  const versions = isObject(corgi) && isObject(corgi['versions']) ? corgi['versions'] : {};
+  const time = isObject(full) && isObject(full['time']) ? full['time'][pkg.version] : undefined;
+  if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) facts.publishedAt = time;
+  const previousVersion = Object.keys(versions)
+    .filter((v) => (compareVersions(v, pkg.version) ?? 0) < 0)
+    .sort((a, b) => compareVersions(a, b) ?? 0)
+    .at(-1);
+  const previous = previousVersion ? versionFacts(previousVersion, versions[previousVersion]) : undefined;
+  if (previous) facts.previous = previous;
+  return { facts, docs: { versions, full, scripts: {} } };
+}
+
+/**
+ * The facts a scan would have collected, from deep ones: nothing but the upload time for
+ * an upload older than the comparison window, no publish time or publisher outside the
+ * cooldown. Gives `inspect` the same score as `scan`.
+ */
+export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, compareDays = 30): RegistryFacts {
+  if (facts.removed) return facts;
+  const age = now.getTime() - (facts.uploadedAt ? Date.parse(facts.uploadedAt) : NaN);
+  if (age > compareDays * 24 * HOUR_MS) {
+    return { ...(facts.uploadedAt !== undefined && { uploadedAt: facts.uploadedAt }), old: true };
+  }
+  if (age >= cooldownHours * HOUR_MS) {
+    const { publishedAt: _published, newPublisher: _publisher, ...rest } = facts;
+    return rest;
   }
   return facts;
+}
+
+/** The install hooks of one version, from its manifest. */
+async function installHooks(
+  base: string,
+  name: string,
+  version: string,
+  opts: RegistryOptions,
+): Promise<Record<string, string>> {
+  const doc = await fetchJson(`${base}/${encodeName(name)}/${encodeURIComponent(version)}`, {}, opts.http);
+  const scripts = isObject(doc) && isObject(doc['scripts']) ? doc['scripts'] : {};
+  const hooks: Record<string, string> = {};
+  for (const hook of INSTALL_HOOKS) {
+    if (typeof scripts[hook] === 'string') hooks[hook] = scripts[hook];
+  }
+  return hooks;
+}
+
+/**
+ * Whether `version` is the first release its npm account published of this package,
+ * judged from the full packument's `_npmUser` and `time`. Names are compared here and
+ * dropped. False when it cannot tell: no publisher on this version, or on no earlier one.
+ * A trusted publisher (OIDC from a CI workflow) is not a person's account and is not
+ * counted: a switch to it is a hardening, not a takeover.
+ */
+export function isFirstByPublisher(full: unknown, version: string): boolean {
+  if (!isObject(full) || !isObject(full['versions']) || !isObject(full['time'])) return false;
+  const versions = full['versions'];
+  const time = full['time'];
+  const publisher = (v: string): { name: string; trusted: boolean } | undefined => {
+    const raw = versions[v];
+    const user = isObject(raw) && isObject(raw['_npmUser']) ? raw['_npmUser'] : undefined;
+    return typeof user?.['name'] === 'string'
+      ? { name: user['name'], trusted: user['trustedPublisher'] !== undefined }
+      : undefined;
+  };
+  const by = publisher(version);
+  const at = Date.parse(String(time[version]));
+  if (!by || by.trusted || Number.isNaN(at)) return false;
+  const earlier = new Set(
+    Object.keys(versions)
+      .filter((v) => v !== version && Date.parse(String(time[v])) < at)
+      .flatMap((v) => publisher(v)?.name ?? []),
+  );
+  return earlier.size > 0 && !earlier.has(by.name);
+}
+
+/**
+ * The source a version's provenance names, from the attestations the registry links to.
+ * Only a URL on the same registry is fetched. A 4xx answer means no source. This reads
+ * what the attestation says; it does not verify its signature.
+ */
+async function provenanceSource(
+  raw: unknown,
+  base: string,
+  opts: RegistryOptions,
+): Promise<ProvenanceSource | undefined> {
+  const dist = isObject(raw) && isObject(raw['dist']) ? raw['dist'] : {};
+  const url = isObject(dist['attestations']) ? dist['attestations']['url'] : undefined;
+  if (typeof url !== 'string' || !sameOrigin(url, base)) return undefined;
+  try {
+    return readProvenance(await fetchJson(url, {}, opts.http));
+  } catch (err) {
+    if (err instanceof ServiceError && err.status !== undefined && err.status < 500) return undefined;
+    throw err;
+  }
+}
+
+/**
+ * The repository and workflow of the SLSA provenance in an npm attestations document:
+ * `predicate.buildDefinition.externalParameters.workflow` (SLSA v1), or
+ * `predicate.invocation.configSource` (v0.2, the first npm provenance).
+ */
+export function readProvenance(doc: unknown): ProvenanceSource | undefined {
+  const list = isObject(doc) && Array.isArray(doc['attestations']) ? doc['attestations'] : [];
+  for (const att of list) {
+    if (!isObject(att) || !String(att['predicateType']).startsWith('https://slsa.dev/provenance/')) continue;
+    const bundle = isObject(att['bundle']) ? att['bundle'] : {};
+    const payload = isObject(bundle['dsseEnvelope']) ? bundle['dsseEnvelope']['payload'] : undefined;
+    if (typeof payload !== 'string') continue;
+    let statement: unknown;
+    try {
+      statement = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+    } catch {
+      continue;
+    }
+    const predicate = isObject(statement) && isObject(statement['predicate']) ? statement['predicate'] : {};
+    const v1 = dig(predicate, 'buildDefinition', 'externalParameters', 'workflow');
+    if (typeof v1?.['repository'] === 'string' && typeof v1['path'] === 'string') {
+      return { repository: normalizeRepo(v1['repository']), workflow: v1['path'] };
+    }
+    const v02 = dig(predicate, 'invocation', 'configSource');
+    if (typeof v02?.['uri'] === 'string' && typeof v02['entryPoint'] === 'string') {
+      return { repository: normalizeRepo(v02['uri']), workflow: v02['entryPoint'] };
+    }
+  }
+  return undefined;
+}
+
+/** `git+https://github.com/O/R.git@refs/heads/main` -> `github.com/o/r`. */
+function normalizeRepo(uri: string): string {
+  return uri
+    .replace(/^git\+/, '')
+    .replace(/@refs\/.*$/, '')
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\.git$/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+function dig(value: Record<string, unknown>, ...keys: string[]): Record<string, unknown> | undefined {
+  let at: unknown = value;
+  for (const key of keys) at = isObject(at) ? at[key] : undefined;
+  return isObject(at) ? at : undefined;
+}
+
+function sameOrigin(url: string, base: string): boolean {
+  try {
+    return new URL(url).origin === new URL(base).origin;
+  } catch {
+    return false;
+  }
 }
 
 function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
@@ -204,6 +432,8 @@ function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
     provenance: isObject(dist['attestations']) && isObject(dist['attestations']['provenance']),
   };
   if (typeof dist['unpackedSize'] === 'number') facts.unpackedSize = dist['unpackedSize'];
+  const deps = [raw['dependencies'], raw['optionalDependencies']].flatMap((d) => (isObject(d) ? Object.keys(d) : []));
+  if (deps.length > 0) facts.dependencies = [...new Set(deps)].sort();
   return facts;
 }
 
@@ -212,10 +442,10 @@ function namesRegistry(pkg: Pick<LockedPackage, 'resolved'>): boolean {
   return pkg.resolved?.startsWith('http') === true;
 }
 
-/** Whether npmjs knows the package name at all: 404 on the packument means no. */
-async function packageExists(name: string, opts: RegistryOptions): Promise<boolean> {
+/** Whether a registry (npmjs unless `base` says otherwise) knows the package name: 404 on the packument means no. */
+export async function packageExists(name: string, opts: RegistryOptions, base = NPMJS): Promise<boolean> {
   try {
-    await fetchJson(`${NPMJS}/${encodeName(name)}`, { headers: { accept: CORGI } }, {
+    await fetchJson(`${base}/${encodeName(name)}`, { headers: { accept: CORGI } }, {
       timeoutMs: PACKUMENT_TIMEOUT_MS,
       ...opts.http,
     });

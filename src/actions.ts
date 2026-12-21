@@ -1,0 +1,169 @@
+import { isUrlSignal } from './lockfile/tamper.ts';
+import type { Report } from './scan.ts';
+import { SUSPECT_THRESHOLD, type Finding, type ScoredAdvisory } from './score.ts';
+import { clean } from './text.ts';
+import type { Signal } from './types.ts';
+
+/** What a failing finding is, most serious first: the order of the action block. */
+export type ActionKind = 'malware' | 'tampered' | 'hijack' | 'kev' | 'advisory';
+
+export const ACTION_LABELS: Record<ActionKind, string> = {
+  malware: 'MALWARE',
+  tampered: 'LOCKFILE',
+  hijack: 'HIJACK?',
+  kev: 'EXPLOITED',
+  advisory: 'VULNERABLE',
+};
+
+/** What to do about one failing package. Every string is safe to print. */
+export interface Action {
+  kind: ActionKind;
+  /** `name@version`, with ` (dev)` for a dev-only package. */
+  pkg: string;
+  /** Where it sits in the lockfile: an install path or a lockfile key. */
+  at: string;
+  /** The evidence: signals and advisories, with links. */
+  why: string[];
+  /** What to do, in order. Commands quote what came from outside. */
+  steps: string[];
+}
+
+const ORDER: readonly ActionKind[] = ['malware', 'tampered', 'hijack', 'kev', 'advisory'];
+const SUMMARY_MAX = 80;
+
+/** One action per failing finding, most serious kind first, then by score as in the report. */
+export function planActions(report: Report): Action[] {
+  return report.findings
+    .filter((f) => f.failing)
+    .map((f) => actionFor(f, report.lockfile))
+    .sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+}
+
+/**
+ * Why a finding fails, in the order that decides what to do first: malware (an advisory, or
+ * npm removed the version), a lockfile URL that is not what it should be, a likely takeover,
+ * a KEV vulnerability. Otherwise whichever of the signals or the advisories gives its score.
+ */
+export function actionKind(f: Finding): ActionKind {
+  if (f.malicious || f.signals.some((s) => s.code === 'removed')) return 'malware';
+  if (f.signals.some(isUrlSignal)) return 'tampered';
+  const lockfile = points(f.signals.filter(isLockfileSignal));
+  const registry = points(f.signals.filter((s) => !isLockfileSignal(s)));
+  if (registry >= SUSPECT_THRESHOLD) return 'hijack';
+  if (f.kev) return 'kev';
+  if (f.hijackScore > (f.advisories[0]?.score ?? 0)) return lockfile >= registry ? 'tampered' : 'hijack';
+  return 'advisory';
+}
+
+/** What to do about one finding (as if it failed), for a report on `lockfile`. */
+export function actionFor(f: Finding, lockfile: string): Action {
+  const kind = actionKind(f);
+  const id = `${f.name}@${f.version}`;
+  const base = {
+    kind,
+    pkg: clean(`${id}${f.dev ? ' (dev)' : ''}`, 80),
+    at: clean(f.paths[0] ?? '-', 120),
+  };
+  const registrySignals = f.signals.filter((s) => !isLockfileSignal(s));
+  switch (kind) {
+    case 'malware':
+      return {
+        ...base,
+        why: [
+          ...f.advisories.filter((a) => a.malicious).map(describe),
+          ...registrySignals.filter((s) => s.code === 'removed').map((s) => clean(s.text)),
+        ],
+        steps: [
+          f.fix
+            ? `Do not install it. Upgrade to ${clean(f.fix, 40)}, or drop the package that depends on it.`
+            : 'Do not install it. Remove it: upgrade or drop the package that depends on it.',
+          'Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.',
+        ],
+      };
+    case 'tampered': {
+      const signals = f.signals.filter(isLockfileSignal);
+      const url = signals.find((s) => s.url !== undefined)?.url;
+      const search = url !== undefined && SAFE_URL.test(url) ? `-S ${shellQuote(url)} ` : '';
+      return {
+        ...base,
+        why: signals.map((s) => clean(s.text)),
+        steps: [
+          'Do not install from this lockfile: the entry fetches something the project did not ask for.',
+          `Find the change: git log -p ${search}-- ${shellQuote(lockfile)}`,
+          'Then regenerate the lockfile from package.json and review the diff.',
+        ],
+      };
+    }
+    case 'hijack': {
+      const prev = f.previous;
+      return {
+        ...base,
+        why: registrySignals.map((s) => clean(s.text)),
+        steps: [
+          prev
+            ? `Hold it back: pin ${clean(prev, 40)} (npm overrides, Yarn resolutions, pnpm.overrides) until it is checked.`
+            : 'Hold it back to the version before it until it is checked.',
+          ...(prev
+            ? [`See what changed: npm diff ${shellQuote(`--diff=${f.name}@${prev}`)} ${shellQuote(`--diff=${id}`)}`]
+            : []),
+          `Look into it: deepwatch inspect ${shellQuote(id)}`,
+          ...(registrySignals.some((s) => s.code === 'new-install-script')
+            ? ['If it was installed, its install script ran: rotate the tokens and keys it could read.']
+            : []),
+        ],
+      };
+    }
+    case 'kev':
+      return {
+        ...base,
+        why: f.advisories.filter((a) => a.kev).map(describe),
+        steps: [
+          f.fix
+            ? `Upgrade to ${clean(f.fix, 40)}: this vulnerability is exploited in the wild.`
+            : 'No fixed version yet, and it is exploited in the wild: replace it, or keep what uses it away from untrusted input.',
+        ],
+      };
+    case 'advisory': {
+      const [top, ...rest] = f.advisories;
+      return {
+        ...base,
+        why: [
+          ...(top ? [describe(top)] : []),
+          ...(rest.length > 0 ? [`and ${rest.length} more advisory(ies)`] : []),
+          ...f.signals.map((s) => clean(s.text)),
+        ],
+        steps: [
+          f.fix
+            ? `Upgrade to ${clean(f.fix, 40)}.`
+            : 'No single version fixes every advisory: check each one for a fix or a workaround.',
+        ],
+      };
+    }
+  }
+}
+
+/** `GHSA-x (HIGH): summary, https://osv.dev/vulnerability/GHSA-x`. */
+function describe(a: ScoredAdvisory): string {
+  const id = clean(a.id, 60);
+  const kev = a.kev ? ` in CISA KEV since ${clean(a.kev.dateAdded, 20)}` : '';
+  const severity = a.severity ? ` (${a.severity})` : '';
+  const summary = a.summary ? `: ${clean(a.summary, SUMMARY_MAX)}` : '';
+  return `${id}${severity}${kev}${summary}, https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
+}
+
+function isLockfileSignal(s: Pick<Signal, 'code'>): boolean {
+  return s.code.startsWith('lockfile-');
+}
+
+function points(signals: readonly Signal[]): number {
+  return signals.reduce((sum, s) => sum + s.points, 0);
+}
+
+/** A URL that can go into a suggested shell command as is: no quotes, spaces or `$`. */
+const SAFE_URL = /^[A-Za-z0-9._~:/@%+-]+$/;
+
+/** Quote one argument for a POSIX shell; names and paths come from outside. */
+export function shellQuote(arg: string): string {
+  const text = clean(arg);
+  return /^[A-Za-z0-9._~:/@%+=-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`;
+}

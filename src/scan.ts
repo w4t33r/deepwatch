@@ -5,11 +5,12 @@ import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestSpecs, type Env } from './lockfile/tamper.ts';
+import { LineFinder } from './lockfile/locate.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestSpecs } from './lockfile/tamper.ts';
 import { checkRegistry } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
-import type { Signal } from './types.ts';
+import type { Env, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
 export interface ScanOptions {
@@ -66,7 +67,8 @@ export interface Report {
 export async function scan(opts: ScanOptions): Promise<Report> {
   const now = opts.now ?? (() => new Date());
   rejectUnreadable(opts.lockfile);
-  const parsed = parseLockfile(opts.lockfile, await readLockfile(opts.lockfile));
+  const text = await readLockfile(opts.lockfile);
+  const parsed = parseLockfile(opts.lockfile, text);
   const pkgs = parsed.packages;
   const warnings: string[] = [...parsed.warnings];
 
@@ -124,6 +126,13 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   // Every package: a tampered entry may not look like a registry package at all.
   const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
+  const lines = new LineFinder(text);
+  for (const f of findings) {
+    const previous = facts.facts.get(`${f.name}@${f.version}`)?.previous?.version;
+    if (previous !== undefined) f.previous = previous;
+    const line = lines.line(f.paths[0], f.signals.flatMap((s) => s.url ?? []));
+    if (line !== undefined) f.line = line;
+  }
   const failing = findings.filter((f) => f.failing).length;
   const report: Report = {
     tool: 'deepwatch',

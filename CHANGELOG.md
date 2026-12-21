@@ -18,6 +18,26 @@ the score, the report format or exit-code policies; a patch version does not.
   `$npm_config_registry`, are read too.
 - Each signal in the JSON report has a stable `code`, and the summary counts
   `lockfileIssues`.
+- `ACTION REQUIRED` below the table: for each package that meets `--fail-on`, most
+  serious first, where it is in the lockfile, the evidence with advisory links, and
+  what to do (with a safely quoted `git log -S` or `npm diff` command where it helps).
+  Findings record the `previous` version, and lockfile URL signals their `url`.
+- Colors in a terminal: failing rows, the action block and the verdict. `NO_COLOR` and
+  `FORCE_COLOR` are honored.
+- `deepwatch inspect <name@version>`: one version's registry history with no age limit
+  (publish times, versions published within 24 hours, size, install scripts in full,
+  dependency changes, provenance of both versions, a new publisher, deprecation), its
+  advisories and its score, with the exit code of a scan. `--lockfile` adds its entries
+  in a lockfile, checked for tampering. `HIJACK?` advice now points to it.
+- In GitHub Actions: an annotation per finding on its lockfile line (errors with what
+  to do for failing ones, warnings for the rest, at most 10 of each), and a Markdown
+  step summary. `--no-github` turns them off, `--github` turns annotations on
+  elsewhere. Findings record their lockfile `line`.
+- Hijack signals: a new dependency in a patch or minor release (+25), the first release
+  by an npm account that published no earlier version (+25, within the cooldown; a
+  trusted publisher does not count), provenance from another repository or workflow
+  than the previous version (+30). Only a yes/no is kept about the publisher, never a
+  name.
 
 ### Changed
 
@@ -25,6 +45,7 @@ the score, the report format or exit-code policies; a patch version does not.
   another URL passed with a "not checked" warning, or was checked as if it were the
   package it claimed to be.
 - A URL with a lockfile problem is not requested by the registry check.
+- The registry cache format is version 2: cached registry facts are fetched once more.
 - Text from the lockfile, the registry and advisories is printed without control,
   zero-width or bidi characters: in the table, the CSV, warnings and errors.
 

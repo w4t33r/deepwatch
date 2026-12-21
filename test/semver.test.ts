@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { compareVersions, nearestFix } from '../src/semver.ts';
+import { compareVersions, isBreakingBump, nearestFix } from '../src/semver.ts';
 
 describe('compareVersions', () => {
   it('orders by major, minor, patch numerically', () => {
@@ -42,5 +42,18 @@ describe('nearestFix', () => {
   it('returns undefined when there is no fix above', () => {
     assert.equal(nearestFix('1.0.0', []), undefined);
     assert.equal(nearestFix('2.0.0', ['1.0.1']), undefined);
+  });
+});
+
+describe('isBreakingBump', () => {
+  it('follows caret ranges: a major, or a minor below 1.0.0, or a patch below 0.1.0', () => {
+    assert.equal(isBreakingBump('3.3.5', '3.3.6'), false);
+    assert.equal(isBreakingBump('3.3.5', '3.4.0'), false);
+    assert.equal(isBreakingBump('3.3.5', '4.0.0'), true);
+    assert.equal(isBreakingBump('0.1.0', '0.1.1'), false);
+    assert.equal(isBreakingBump('0.1.0', '0.2.0'), true);
+    assert.equal(isBreakingBump('0.0.1', '0.0.2'), true);
+    assert.equal(isBreakingBump('2.0.0-rc.1', '2.0.0'), false);
+    assert.equal(isBreakingBump('latest', '2.0.0'), undefined);
   });
 });

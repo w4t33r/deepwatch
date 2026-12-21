@@ -5,7 +5,14 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import { ServiceError } from '../../src/errors.ts';
-import { checkRegistry, tarballUrl, type RegistryOptions } from '../../src/registry/registry.ts';
+import {
+  asScanned,
+  checkRegistry,
+  isFirstByPublisher,
+  readProvenance,
+  tarballUrl,
+  type RegistryOptions,
+} from '../../src/registry/registry.ts';
 import type { LockedPackage } from '../../src/types.ts';
 import { fakeFetch, type Call, type Reply } from '../helpers/fake-fetch.ts';
 
@@ -202,6 +209,147 @@ describe('checkRegistry', () => {
     const git = { ...pkg('from-git', '1.0.0'), source: 'git' as const };
     await checkRegistry([git], await options(fetch));
     assert.equal(calls.length, 0);
+  });
+});
+
+describe('takeover facts', () => {
+  const ATTEST = `${NPM}/-/npm/v1/attestations`;
+  /** An npm attestations document with SLSA v1 provenance built by `repo` and `workflow`. */
+  const attestations = (repo: string, workflow: string) => ({
+    attestations: [
+      { predicateType: 'https://github.com/npm/attestation/tree/main/specs/publish/v0.1', bundle: {} },
+      {
+        predicateType: 'https://slsa.dev/provenance/v1',
+        bundle: {
+          dsseEnvelope: {
+            payload: Buffer.from(
+              JSON.stringify({
+                predicate: { buildDefinition: { externalParameters: { workflow: { ref: 'refs/tags/v1', repository: repo, path: workflow } } } },
+              }),
+            ).toString('base64'),
+          },
+        },
+      },
+    ],
+  });
+  const withProvenance = (version: string, deps?: Record<string, string>) => ({
+    version,
+    ...(deps && { dependencies: deps }),
+    dist: { unpackedSize: 10_000, attestations: { url: `${ATTEST}/lib@${version}`, provenance: { predicateType: 'https://slsa.dev/provenance/v1' } } },
+  });
+  const corgi = {
+    versions: {
+      '1.0.0': withProvenance('1.0.0', { a: '^1.0.0' }),
+      '1.0.1': withProvenance('1.0.1', { a: '^1.0.0', helper: '^0.0.1' }),
+    },
+  };
+  const full = {
+    versions: {
+      '1.0.0': { _npmUser: { name: 'alice', email: 'alice@example.com' } },
+      '1.0.1': { _npmUser: { name: 'mallory', email: 'mallory@example.com' } },
+    },
+    time: { '1.0.0': '2026-11-01T00:00:00.000Z', '1.0.1': new Date(NOW.getTime() - 3 * 3_600_000).toISOString() },
+  };
+  function lib(override: (c: Call) => Reply | undefined = () => undefined) {
+    return fakeFetch((call) => {
+      const special = override(call);
+      if (special) return special;
+      if (call.method === 'HEAD') return { headers: { 'last-modified': hoursAgo(3) } };
+      if (call.url === `${NPM}/lib`) {
+        return { body: call.accept?.startsWith('application/vnd.npm.install-v1+json') ? corgi : full };
+      }
+      if (call.url === `${ATTEST}/lib@1.0.0`) return { body: attestations('https://github.com/Acme/Lib', '.github/workflows/release.yml') };
+      if (call.url === `${ATTEST}/lib@1.0.1`) return { body: attestations('git+https://github.com/evil/fork.git', '.github/workflows/release.yml') };
+      return { status: 404 };
+    });
+  }
+
+  it('collects dependency names, a new publisher and the provenance source', async () => {
+    const { facts } = await checkRegistry([pkg('lib', '1.0.1')], await options(lib().fetch));
+    const got = facts.get('lib@1.0.1');
+    assert.deepEqual(got?.current?.dependencies, ['a', 'helper']);
+    assert.deepEqual(got?.previous?.dependencies, ['a']);
+    assert.equal(got?.newPublisher, true);
+    assert.deepEqual(got?.current?.provenanceSource, { repository: 'github.com/evil/fork', workflow: '.github/workflows/release.yml' });
+    assert.deepEqual(got?.previous?.provenanceSource, { repository: 'github.com/acme/lib', workflow: '.github/workflows/release.yml' });
+  });
+
+  it('keeps no publisher names or e-mails in the cache', async () => {
+    const opts = await options(lib().fetch);
+    await checkRegistry([pkg('lib', '1.0.1')], opts);
+    const { readFile } = await import('node:fs/promises');
+    const cache = await readFile(join(opts.cacheDir, 'registry.json'), 'utf8');
+    assert.doesNotMatch(cache, /alice|mallory|example\.com|_npmUser/);
+    assert.match(cache, /"newPublisher":true/);
+  });
+
+  it('fetches attestations only from the same registry, and reads a 404 as no source', async () => {
+    const elsewhere = { ...corgi, versions: { ...corgi.versions, '1.0.1': { ...withProvenance('1.0.1'), dist: { attestations: { url: 'https://evil.example/a', provenance: {} } } } } };
+    const { fetch, calls } = lib((c) => {
+      if (c.url === `${NPM}/lib` && c.accept?.startsWith('application/vnd.npm')) return { body: elsewhere };
+      if (c.url.startsWith(ATTEST)) return { status: 404 };
+      return undefined;
+    });
+    const { facts } = await checkRegistry([pkg('lib', '1.0.1')], await options(fetch));
+    assert.ok(calls.every((c) => !c.url.startsWith('https://evil.example')));
+    assert.equal(facts.get('lib@1.0.1')?.current?.provenanceSource, undefined);
+    assert.equal(facts.get('lib@1.0.1')?.previous?.provenanceSource, undefined);
+  });
+});
+
+describe('asScanned', () => {
+  const deep = (uploaded: number) => ({
+    uploadedAt: new Date(NOW.getTime() - uploaded * 3_600_000).toISOString(),
+    publishedAt: new Date(NOW.getTime() - uploaded * 3_600_000).toISOString(),
+    newPublisher: true,
+    current: { version: '1.0.1', hasInstallScript: false, provenance: false },
+  });
+
+  it('keeps what a scan reads for the upload age', () => {
+    assert.deepEqual(asScanned(deep(3), NOW), deep(3), 'within the cooldown: everything');
+    const week = asScanned(deep(24 * 7), NOW);
+    assert.equal(week.publishedAt, undefined, 'past the cooldown: no publish time');
+    assert.equal(week.newPublisher, undefined, 'nor publisher');
+    assert.ok(week.current);
+    assert.deepEqual(asScanned(deep(24 * 60), NOW), { uploadedAt: deep(24 * 60).uploadedAt, old: true });
+    assert.deepEqual(asScanned({ removed: true }, NOW), { removed: true });
+  });
+});
+
+describe('isFirstByPublisher', () => {
+  const doc = (users: Record<string, unknown>) => ({
+    versions: Object.fromEntries(Object.entries(users).map(([v, u]) => [v, u === undefined ? {} : { _npmUser: u }])),
+    time: { '1.0.0': '2026-01-01T00:00:00Z', '1.1.0': '2026-02-01T00:00:00Z', '2.0.0': '2026-03-01T00:00:00Z' },
+  });
+
+  it('is true only when no earlier version had this publisher', () => {
+    assert.equal(isFirstByPublisher(doc({ '1.0.0': { name: 'a' }, '1.1.0': { name: 'b' } }), '1.1.0'), true);
+    assert.equal(isFirstByPublisher(doc({ '1.0.0': { name: 'a' }, '1.1.0': { name: 'a' } }), '1.1.0'), false);
+    // 2.0.0 by b came later: it does not make 1.1.0 by b a repeat.
+    assert.equal(isFirstByPublisher(doc({ '1.0.0': { name: 'a' }, '1.1.0': { name: 'b' }, '2.0.0': { name: 'b' } }), '1.1.0'), true);
+  });
+
+  it('is false when it cannot tell, and for a trusted publisher', () => {
+    assert.equal(isFirstByPublisher(doc({ '1.0.0': undefined, '1.1.0': { name: 'b' } }), '1.1.0'), false);
+    assert.equal(isFirstByPublisher(doc({ '1.0.0': { name: 'a' }, '1.1.0': undefined }), '1.1.0'), false);
+    const oidc = { name: 'GitHub Actions', trustedPublisher: { id: 'github' } };
+    assert.equal(isFirstByPublisher(doc({ '1.0.0': { name: 'a' }, '1.1.0': oidc }), '1.1.0'), false);
+    assert.equal(isFirstByPublisher({}, '1.1.0'), false);
+  });
+});
+
+describe('readProvenance', () => {
+  it('reads the first npm provenance format (SLSA v0.2) too', () => {
+    const payload = Buffer.from(
+      JSON.stringify({
+        predicate: {
+          invocation: { configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint: '.github/workflows/publish.yml' } },
+        },
+      }),
+    ).toString('base64');
+    const doc = { attestations: [{ predicateType: 'https://slsa.dev/provenance/v0.2', bundle: { dsseEnvelope: { payload } } }] };
+    assert.deepEqual(readProvenance(doc), { repository: 'github.com/acme/lib', workflow: '.github/workflows/publish.yml' });
+    assert.equal(readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1', bundle: { dsseEnvelope: { payload: '!!' } } }] }), undefined);
   });
 });
 

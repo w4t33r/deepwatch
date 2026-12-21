@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { annotations, code, command, escapeData, escapeProperty, md, stepSummary } from '../src/github.ts';
+import type { Report } from '../src/scan.ts';
+import type { Finding } from '../src/score.ts';
+
+const finding = (over: Partial<Finding> = {}): Finding => ({
+  name: 'pkg',
+  version: '1.0.0',
+  dev: false,
+  paths: ['node_modules/pkg'],
+  score: 21,
+  reasons: [{ text: 'HIGH', points: 15 }],
+  signals: [],
+  hijackScore: 0,
+  malicious: false,
+  kev: false,
+  failing: false,
+  advisories: [{ id: 'GHSA-x', cves: [], malicious: false, score: 21, reasons: [], summary: 'Bad thing' }],
+  line: 12,
+  ...over,
+});
+
+const report = (findings: Finding[], over: Partial<Report> = {}): Report => ({
+  tool: 'deepwatch',
+  version: '0.1.0',
+  generatedAt: '2026-12-21T00:00:00.000Z',
+  lockfile: '/repo/app/package-lock.json',
+  failOn: 'suspect',
+  failed: findings.some((f) => f.failing),
+  summary: { packages: 3, checked: 3, notChecked: 0, vulnerable: 1, flagged: 0, lockfileIssues: 0, failing: 0 },
+  warnings: [],
+  findings,
+  ...over,
+});
+
+describe('workflow command escaping', () => {
+  it('escapes %, CR and LF in messages, and also : and , in properties', () => {
+    assert.equal(escapeData('100% done\r\nnext'), '100%25 done%0D%0Anext');
+    assert.equal(escapeProperty('a: b, c'), 'a%3A b%2C c');
+    assert.equal(
+      command('error', { file: 'package-lock.json', line: 3, title: 'deepwatch: x' }, 'one\ntwo'),
+      '::error file=package-lock.json,line=3,title=deepwatch%3A x::one%0Atwo',
+    );
+    assert.equal(command('warning', { line: 3, title: 't' }, 'm'), '::warning title=t::m', 'no line without a file');
+  });
+});
+
+describe('annotations', () => {
+  it('puts errors and warnings on the lockfile line, relative to the workspace', () => {
+    const failing = finding({ name: 'evil', failing: true, malicious: true, score: 100, line: 40 });
+    const { lines, leftOut } = annotations(report([failing, finding()]), '/repo', '/');
+    assert.equal(leftOut, 0);
+    assert.match(lines[0] ?? '', /^::error file=app\/package-lock\.json,line=40,title=deepwatch%3A MALWARE evil@1\.0\.0::/);
+    assert.match(lines[0] ?? '', /What to do:%0A1\. Do not install it\./);
+    assert.equal(
+      lines[1],
+      '::warning file=app/package-lock.json,line=12,title=deepwatch%3A score 21 pkg@1.0.0::HIGH +15',
+    );
+  });
+
+  it('leaves the file out for a lockfile outside the workspace, and resolves a relative one', () => {
+    assert.match(annotations(report([finding()]), '/elsewhere', '/').lines[0] ?? '', /^::warning title=/);
+    const relative = report([finding()], { lockfile: 'package-lock.json' });
+    assert.match(annotations(relative, '/repo', '/repo/app').lines[0] ?? '', /^::warning file=app\/package-lock\.json,/);
+  });
+
+  it('keeps text from outside on one command line', () => {
+    const evil = finding({
+      name: 'evil\n::stop-commands::token\r\n::add-mask::x',
+      reasons: [{ text: 'line\n::error::spoofed %0A', points: 1 }],
+    });
+    const [line] = annotations(report([evil]), '/repo', '/').lines;
+    assert.equal(line?.split('\n').length, 1);
+    // In the title even `:` is escaped; in the message the text's own `::` stay inside one line.
+    assert.match(line ?? '', /title=deepwatch%3A score 21 evil %3A%3Astop-commands%3A%3Atoken %3A%3Aadd-mask%3A%3Ax@1\.0\.0::/);
+    assert.match(line ?? '', /::line ::error::spoofed %250A \+1$/, 'a literal %0A stays literal');
+  });
+
+  it('annotates at most 10 errors and 10 warnings, and counts the rest', () => {
+    const many = [
+      ...Array.from({ length: 12 }, (_, i) => finding({ name: `bad${i}`, failing: true })),
+      ...Array.from({ length: 11 }, (_, i) => finding({ name: `meh${i}` })),
+    ];
+    const { lines, leftOut } = annotations(report(many), '/repo', '/');
+    assert.equal(lines.filter((l) => l.startsWith('::error')).length, 10);
+    assert.equal(lines.filter((l) => l.startsWith('::warning')).length, 10);
+    assert.equal(leftOut, 3);
+  });
+});
+
+describe('stepSummary', () => {
+  it('gives the verdict, what to do, the findings and the warnings', () => {
+    const tampered = finding({
+      name: 'lodash',
+      failing: true,
+      score: 60,
+      hijackScore: 60,
+      advisories: [],
+      reasons: [],
+      signals: [{ code: 'lockfile-url-mismatch', text: 'lockfile URL is for another package', points: 60, url: 'registry.npmjs.org/@evil/lodash/-/lodash-1.0.0.tgz' }],
+    });
+    const text = stepSummary(report([tampered, finding()], { warnings: ['careful'] }), 2);
+    assert.match(text, /^## deepwatch: FAIL\n\n`\/repo\/app\/package-lock\.json`: 3 package\(s\) checked/);
+    assert.match(text, /\n### Action required\n\n\*\*LOCKFILE\*\* `lodash@1\.0\.0` at `node_modules\/pkg`\n/);
+    assert.match(text, /\n2\. Find the change: `git log -p -S registry\.npmjs\.org\/@evil\/lodash\/-\/lodash-1\.0\.0\.tgz -- \/repo\/app\/package-lock\.json`\n/);
+    assert.match(text, /\n\| \*\*!\*\* \| 60 \| `lodash@1\.0\.0` \| - \| 0 \| lockfile URL is for another package \+60 \|\n/);
+    assert.match(text, /\n\|  \| 21 \| `pkg@1\.0\.0` \| - \| 1 \| HIGH \+15 \|\n/);
+    assert.match(text, /\n### Warnings\n\n- careful\n/);
+    assert.match(text, /_deepwatch 0\.1\.0\. 2 finding\(s\) without an annotation: GitHub shows 10 of each kind_\n$/);
+  });
+
+  it('shows text from outside as text: no links, images, HTML or broken table cells', () => {
+    const evil = finding({
+      name: 'evil|`x`',
+      reasons: [{ text: '[click](https://evil.example) ![t](https://evil.example/p.png) <img src=x> &lt;b&gt;', points: 0 }],
+    });
+    const text = stepSummary(report([evil]));
+    assert.match(text, /\\\[click\\\]\(https:\/\/evil\.example\) !\\\[t\\\]\(https:\/\/evil\.example\/p\.png\) \\<img src=x\\> \\&lt;b\\&gt;/);
+    assert.match(text, /\| ``evil\\\|`x`@1\.0\.0`` \|/);
+  });
+
+  it('counts findings beyond the table limit', () => {
+    const many = Array.from({ length: 53 }, (_, i) => finding({ name: `p${i}` }));
+    assert.match(stepSummary(report(many)), /_and 3 more finding\(s\): see the JSON report_/);
+  });
+});
+
+describe('md and code', () => {
+  it('escapes Markdown in prose, and fences code longer than its backticks', () => {
+    assert.equal(md('a_b *c* <d> [e] f|g ~h~ &i'), 'a\\_b \\*c\\* \\<d\\> \\[e\\] f\\|g \\~h\\~ \\&i');
+    assert.equal(code('plain'), '`plain`');
+    assert.equal(code('a`b'), '``a`b``');
+    assert.equal(code('`x'), '`` `x ``');
+    assert.equal(code('a|b', true), '`a\\|b`');
+  });
+});

@@ -49,6 +49,21 @@ export function compareVersions(a: string, b: string): number | undefined {
 }
 
 /**
+ * Whether `from` -> `to` is a breaking bump under caret ranges: a new major, or below
+ * 1.0.0 a new minor (0.x) or patch (0.0.x). Prerelease tags do not count. Undefined if
+ * either is not semver.
+ */
+export function isBreakingBump(from: string, to: string): boolean | undefined {
+  const a = parse(from);
+  const b = parse(to);
+  if (!a || !b) return undefined;
+  const [major, minor, patch] = a.core;
+  if (major !== b.core[0]) return true;
+  if (major === 0 && minor !== b.core[1]) return true;
+  return major === 0 && minor === 0 && patch !== b.core[2];
+}
+
+/**
  * The lowest fixed version above `installed`: the upgrade that closes the advisory with
  * the smallest jump. Advisories list one fix per release line (0.7.30, 0.8.1, 1.0.1).
  */

@@ -35,6 +35,7 @@ for hijacked packages should not itself be pulled in at whatever version is newe
 deepwatch scan                          # the lockfile in the current folder
 deepwatch scan path/to/pnpm-lock.yaml --json report.json --csv report.csv
 deepwatch scan --fail-on 40             # fail on any score >= 40
+deepwatch inspect ua-parser-js@0.7.29   # look into one package version
 deepwatch update                        # refresh the KEV/EPSS cache
 deepwatch --version
 ```
@@ -46,6 +47,18 @@ deepwatch --version
       21  lodash@4.17.20              4.18.0    4  EPSS 0.21 (top 2.4%) +6; HIGH +15
       21  minimist@1.2.5              1.2.6     1  EPSS 0.05 (top 7.9%) +1; CRITICAL +20
 
+ACTION REQUIRED: 2 package(s)
+
+MALWARE  flatmap-stream@0.1.1 (dev)
+  at   node_modules/flatmap-stream
+  why  GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious Package in flatmap-stream, https://osv.dev/vulnerability/GHSA-9x64-5r7x-2q53
+       version removed from the npm registry
+  do   Do not install it. Remove it: upgrade or drop the package that depends on it.
+       Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.
+
+MALWARE  ua-parser-js@0.7.29
+  ...
+
 5 package(s) checked, 1 not checked, 4 with advisories, 2 with hijack signals, 2 at --fail-on suspect: FAIL
 ```
 
@@ -55,6 +68,17 @@ version that closes every advisory of the package; `remove` means malware with n
 version. Packages from git, local files or plain URLs are not checked for advisories (an
 advisory for a registry name does not apply to them) and are listed in a warning; a plain
 URL that the project did not ask for is a [lockfile problem](#lockfile-checks).
+
+Below the table, `ACTION REQUIRED` says what to do about each package that meets
+`--fail-on`, most serious first: `MALWARE` (an advisory, or a version npm removed),
+`LOCKFILE` (an entry that fetches something else; with the `git log` command that finds
+the change), `HIJACK?` (a likely takeover; pin the previous version and `npm diff`
+against it), `EXPLOITED` (in CISA KEV) and `VULNERABLE`. Commands quote what came from
+the lockfile, so they are safe to paste.
+
+In a terminal, failing rows, the action block and the verdict are colored. `NO_COLOR`
+turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal, as in CI
+logs (`FORCE_COLOR=0` turns them off).
 
 ## Lockfiles
 
@@ -80,6 +104,7 @@ with exit code `2` rather than risk a package going unread.
 | --- | --- |
 | `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or a score `1`-`100` |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
+| `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
 | `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
@@ -122,27 +147,72 @@ version before it on the registry, and looks for what a takeover tends to change
 | The version was removed from the npm registry (npm removes malware) | +60 |
 | A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
 | No provenance, while the previous version had it | +30 |
+| Provenance names another repository or workflow than the previous version's | +30 |
+| The first release by an npm account that published no earlier version (within the cooldown) | +25 |
+| A new dependency in a patch or minor release (a breaking release may add them) | +25 |
 | Unpacked size grew 5x or more, and by at least 100 KB | +25 |
 | Published less than `--cooldown` hours ago (default 72) | +20 |
 
 The signals add up to a hijack score, capped at 100; a package's score is the higher
 of its advisory score and its hijack score. `--fail-on suspect` fails from 50: a
-removal, or two signals together such as a fresh release with a new install script.
+removal, or two signals together such as a fresh release with a new install script,
+or a new dependency from a new publisher (event-stream 3.3.6 added flatmap-stream).
 A fresh release alone (20) is reported but does not fail. Dev dependencies get no
 discount here: CI installs them and runs their install scripts. The text of a new
 install script is shown with control characters stripped, so it cannot inject
 terminal escape sequences.
 
+A publisher that is a trusted publisher (OIDC from a CI workflow) does not count as a
+new account: moving to it is a hardening. The provenance repository and workflow are
+read from the attestation the registry links to; deepwatch does not verify its
+signature (npm does that when the version is published).
+
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
-the abbreviated packument for the comparison, and only uploads within the cooldown
-get the full packument for an exact publish time. Results are cached by tarball URL,
+the abbreviated packument for the comparison, plus both attestations when both
+versions have provenance; only uploads within the cooldown get the full packument for
+an exact publish time and the publishers. Results are cached by tarball URL,
 since a published version never changes, so a repeat scan makes almost no registry
 requests. Packages are checked on the registry they were resolved from; a private
 registry that refuses access is listed in a warning, not flagged. pnpm, Yarn 2+ and
 Bun do not record the registry of a package, so npmjs is assumed: when npmjs has
 no package of that name at all (a private package), that is a warning too, and only
 a missing version of a package npmjs knows counts as removed. Only the fields
-above are kept; maintainer names and e-mails are never stored.
+above are kept: dependency names, the provenance repository and workflow, and whether
+the publisher is new, but never maintainer or publisher names and e-mails.
+
+## Inspect a package
+
+`deepwatch inspect <name@version>` looks into one version, for deciding whether it was
+hijacked, before adding it or after a scan flagged it:
+
+```
+ua-parser-js@0.7.29
+  page          https://www.npmjs.com/package/ua-parser-js/v/0.7.29
+
+Registry
+  status        removed from the registry (npm removes malware this way)
+  published     2021-10-22 12:15 UTC, 1886 days ago
+  previous      0.7.28, 2021-04-10 14:42 UTC
+  nearby        5 other version(s) within 24 h: 0.8.0 (2021-10-22 12:16 UTC), 1.0.0 (2021-10-22 12:16 UTC), ...
+
+Advisories
+  GHSA-pjwm-rvh2-c87w (HIGH) MALWARE, score 100: Embedded malware in ua-parser-js
+  ...
+```
+
+For a published version it shows the publish time and the previous version's, other
+versions published within 24 hours (a takeover often publishes several at once), size
+and file count against the previous version, install scripts in full, dependencies
+added, removed or with a new range, the provenance repository and workflow of both
+versions, whether the publisher is a new npm account (the name is not shown), and any
+deprecation. Then the OSV advisories, the score and, if it fails, what to do.
+
+Unlike a scan, these registry facts have no age limits, but the score and the exit code
+are the ones a scan would give: `inspect` exits `1` when the version meets `--fail-on`.
+With `--lockfile <file>` it also lists the package's entries in that lockfile and checks
+them for tampering; a URL from the lockfile is never requested. `--registry <url>` asks
+another registry than npmjs. `--json`, `--offline`, `--cache-dir`, `--cooldown` and
+`--osv-url` work as for `scan`.
 
 ## Lockfile checks
 
@@ -210,6 +280,20 @@ In GitHub Actions:
 With `--offline` a scan never waits on cisa.gov or the EPSS host; a missing cache
 fails the step with exit code `2` instead of passing it unchecked.
 
+In GitHub Actions (`GITHUB_ACTIONS=true`) deepwatch also reports where a pull request
+shows it:
+
+- an annotation per finding, on its line of the lockfile (for a tampered entry, the
+  line with the URL): an error with what to do for each one that meets `--fail-on`, a
+  warning for the rest, at most 10 of each (GitHub's limit for a step);
+- a step summary (`$GITHUB_STEP_SUMMARY`): the verdict, `ACTION REQUIRED`, the findings
+  and the warnings.
+
+Annotations go to stderr, so `--json -` stays valid JSON. Text from the lockfile, the
+registry and advisories is escaped: it cannot start a workflow command or put links,
+images or HTML in the summary. `--no-github` turns both off; `--github` turns the
+annotations on outside GitHub Actions.
+
 ## Data sources and cache
 
 | Data | Source | Notes |
@@ -217,7 +301,7 @@ fails the step with exit code `2` instead of passing it unchecked.
 | Advisories | [OSV](https://osv.dev) API | `querybatch`, then details per advisory |
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
-| Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated packument, cached in `registry.json` |
+| Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
 
 KEV and EPSS are kept in `.deepwatch-cache/` (about 8 MB) and re-downloaded after
 24 hours. A download is checked before it replaces the cache; if it fails, the old

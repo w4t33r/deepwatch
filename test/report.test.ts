@@ -90,3 +90,21 @@ it('prints names and reasons from outside without escapes or bidi characters', (
   const csv = renderCsv(report([evil]));
   assert.ok(!/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u202e]/.test(csv), JSON.stringify(csv));
 });
+
+it('puts the action block between the table and the summary, only when something fails', () => {
+  const failing = finding({ failing: true, fix: '1.0.2' });
+  const text = renderTable(report([failing]));
+  assert.match(text, /\n\nACTION REQUIRED: 1 package\(s\)\n\nVULNERABLE  pkg@1\.0\.0\n  at   node_modules\/pkg\n  why  GHSA-x, https:\/\/osv\.dev\/vulnerability\/GHSA-x\n  do   Upgrade to 1\.0\.2\.\n\n3 package/);
+  assert.doesNotMatch(renderTable(report([finding({})])), /ACTION REQUIRED/);
+});
+
+it('colors failing rows, the action block and the verdict, without moving the columns', () => {
+  const rows = [finding({ name: 'evil', failing: true, malicious: true, score: 100 }), finding({})];
+  const plain = renderTable(report(rows));
+  const colored = renderTable(report(rows), true);
+  assert.equal(colored.replace(/\u001b\[\d+m/g, ''), plain);
+  assert.match(colored, /^\u001b\[31m!\u001b\[39m  \u001b\[31m  100\u001b\[39m  evil@1\.0\.0/m);
+  assert.match(colored, /\u001b\[31m\u001b\[1mMALWARE\u001b\[22m\u001b\[39m  evil@1\.0\.0/);
+  assert.match(colored, /: \u001b\[1m\u001b\[31mFAIL\u001b\[39m\u001b\[22m\n$/);
+  assert.doesNotMatch(plain, /\u001b/);
+});

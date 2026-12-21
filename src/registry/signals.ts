@@ -1,3 +1,4 @@
+import { isBreakingBump } from '../semver.ts';
 import { clean } from '../text.ts';
 import type { Signal } from '../types.ts';
 import type { RegistryFacts } from './registry.ts';
@@ -6,6 +7,9 @@ export const SIGNAL_POINTS = {
   removed: 60,
   newInstallScript: 40,
   provenanceDropped: 30,
+  provenanceSourceChanged: 30,
+  newPublisher: 25,
+  newDependency: 25,
   sizeJump: 25,
   fresh: 20,
 } as const;
@@ -14,6 +18,8 @@ export const SIGNAL_POINTS = {
 const SIZE_RATIO = 5;
 const SIZE_MIN_GROWTH = 100_000;
 const SCRIPT_PREVIEW = 60;
+/** New dependencies named in the text; the rest are counted. */
+const NAMES_SHOWN = 3;
 
 /**
  * Hijack signals for one installed version, judged against the previous version.
@@ -62,12 +68,48 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     });
   }
 
-  const before = previous?.unpackedSize;
-  const after = current.unpackedSize;
-  if (before && after && after / before >= SIZE_RATIO && after - before >= SIZE_MIN_GROWTH) {
+  const builtFrom = current.provenanceSource;
+  const before = previous?.provenanceSource;
+  if (
+    previous &&
+    builtFrom &&
+    before &&
+    (builtFrom.repository !== before.repository || builtFrom.workflow !== before.workflow)
+  ) {
+    signals.push({
+      code: 'provenance-source-changed',
+      text: `built from ${source(builtFrom)}; ${previous.version} came from ${source(before)}`,
+      points: SIGNAL_POINTS.provenanceSourceChanged,
+    });
+  }
+
+  if (facts.newPublisher) {
+    signals.push({
+      code: 'new-publisher',
+      text: 'first release by this npm account',
+      points: SIGNAL_POINTS.newPublisher,
+    });
+  }
+
+  // A takeover adds a dependency to a patch or minor release (event-stream 3.3.6 added
+  // flatmap-stream); a breaking release adding one is ordinary.
+  const added = (current.dependencies ?? []).filter((d) => !previous?.dependencies?.includes(d));
+  if (previous && added.length > 0 && isBreakingBump(previous.version, current.version) === false) {
+    const more = added.length - NAMES_SHOWN;
+    const names = added.slice(0, NAMES_SHOWN).map((d) => clean(d, 40)).join(', ');
+    signals.push({
+      code: 'new-dependency',
+      text: `new dependency since ${previous.version}: ${names}${more > 0 ? ` and ${more} more` : ''}`,
+      points: SIGNAL_POINTS.newDependency,
+    });
+  }
+
+  const sizeBefore = previous?.unpackedSize;
+  const size = current.unpackedSize;
+  if (sizeBefore && size && size / sizeBefore >= SIZE_RATIO && size - sizeBefore >= SIZE_MIN_GROWTH) {
     signals.push({
       code: 'size-jump',
-      text: `size x${Math.round(after / before)} (${formatBytes(before)} -> ${formatBytes(after)})`,
+      text: `size x${Math.round(size / sizeBefore)} (${formatBytes(sizeBefore)} -> ${formatBytes(size)})`,
       points: SIGNAL_POINTS.sizeJump,
     });
   }
@@ -81,6 +123,10 @@ export function signalScore(signals: readonly Signal[]): number {
 /** Script text comes from whoever published the package: make it safe to print, and short. */
 export function preview(text: string): string {
   return clean(text, SCRIPT_PREVIEW);
+}
+
+function source(s: { repository: string; workflow: string }): string {
+  return `${clean(s.repository, 60)} (${clean(s.workflow, 60)})`;
 }
 
 function formatAge(ms: number): string {

@@ -7,6 +7,8 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 
 - Hijack signals: an install command that fetches and runs something, decodes a payload
@@ -14,6 +16,34 @@ the score, the report format or exit-code policies; a patch version does not.
   version, shown with no points when it is not); the first release in more
   than a year (+20); two or more other release versions within 24 hours (+15). The
   last two are looked up within the cooldown.
+- A content check of suspicious versions: for a version uploaded in the last 30 days
+  with a hijack signal or an install script, the tarball and the previous version's are
+  downloaded (never run or extracted to disk) and compared. Signals: a tarball that does
+  not match the lockfile integrity (+60), a `package.json` inside that disagrees with
+  the registry metadata (+50), install-time code that newly reads credentials,
+  evaluates decoded code or starts to run commands and use the network (+40), newly
+  obfuscated code (+25), a new executable (+25). At most 20 packages per run.
+  `--no-content` turns it off; `summary.contentChecked` counts the packages read, and
+  `inspect` shows a Contents section.
+- Dependency confusion: a package from a private registry whose name npmjs also has, at
+  another version (+40), or at this very version while its scope is sent to the private
+  registry by an `.npmrc` (+40). Unscoped private names nobody owns on npmjs are
+  listed in a warning. Mirrored public packages are remembered in `confusion.json`.
+- Typosquatting (+25): the project's own dependency names and newly added ones that
+  differ from a popular package only by separators, by a `js`/`node` affix, by
+  look-alike letters or by one letter (6+ letters). Offline, against about 7,900
+  popular names from npm-high-impact; 0.62% of legitimate high-impact packages are
+  flagged.
+
+- Each finding names the project's direct dependencies it comes in through
+  (`introducedBy`, at most 5, and `introducedByCount`), from the lockfile's dependency
+  graph in every format; a direct dependency names itself. The action block shows it as
+  `via`, and the advice says which direct dependency to upgrade, or to override the
+  package in. CSV has a new last column, `introduced_by`.
+
+### Fixed
+
+- `npm:4.3.4` in a Yarn 2+ lockfile is a range, not an alias: the package keeps its name.
 
 ### Changed
 
@@ -90,6 +120,7 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/w4t33r/deepwatch-cli/releases/tag/v0.1.0

@@ -193,6 +193,7 @@ describe('npmrcRegistries', () => {
     assert.deepEqual(npmrcRegistries(text, { MIRROR: 'https://mirror.example' }), {
       urls: ['https://npm.internal.example/', 'https://npm.pkg.github.com', 'https://mirror.example/npm/'],
       problems: ['line 7: registry uses ${MISSING}, which is not set; ignored'],
+      scopes: [{ scope: '@acme', url: 'https://npm.pkg.github.com' }],
     });
   });
 });
@@ -215,6 +216,7 @@ describe('allowedRegistries', () => {
       'https://npm.pkg.github.com/',
     ]);
     assert.deepEqual(got.warnings, [`${join(dir, '.npmrc')}: registry "not a url" is not an http(s) URL; ignored`]);
+    assert.deepEqual(got.privateScopes, ['@acme']);
   });
 
   it('warns about an .npmrc it cannot read, and rejects a bad --registry', async () => {

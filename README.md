@@ -4,21 +4,22 @@ osv-scanner tells you what is vulnerable. deepwatch tells you what to fix first,
 which package looks like it was just hijacked.
 
 It is built to run in CI **before** `npm ci` / `pnpm install` / `yarn install` /
-`bun install`: it reads only the lockfile and registry metadata, and never installs
-or runs a dependency.
+`bun install`: it reads the lockfile and registry metadata, and never installs or runs
+a dependency. Only for a version that already looks suspicious does it download the
+tarball, to read what it contains; nothing in it is run or written to disk.
 
 [![npm](https://img.shields.io/npm/v/deepwatch-cli)](https://www.npmjs.com/package/deepwatch-cli)
 
 > Status: early work (0.x). Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
-> CISA KEV, EPSS with a 30-day trend, registry hijack signals, lockfile tampering checks,
-> an explainable score, table/JSON/CSV output and CI exit codes. An allowlist is next.
+> CISA KEV, EPSS with a 30-day trend, registry hijack signals, a content check of
+> suspicious tarballs, lockfile tampering checks, an explainable score, table/JSON/CSV output and CI exit codes. An allowlist is next.
 
 ## Install
 
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch-cli@0.2.0 scan          # run once, without installing
+npx deepwatch-cli@0.3.0 scan          # run once, without installing
 npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
@@ -26,7 +27,7 @@ The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too
 to an existing package); it installs the command `deepwatch` (and the alias
 `deepwatch-cli`, so `npx deepwatch-cli` works).
 
-Pin the exact version in CI (`deepwatch-cli@0.2.0`, not `@latest`): a scanner
+Pin the exact version in CI (`deepwatch-cli@0.3.0`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -51,9 +52,10 @@ ACTION REQUIRED: 2 package(s)
 
 MALWARE  flatmap-stream@0.1.1 (dev)
   at   node_modules/flatmap-stream
+  via  comes in through event-stream@3.3.6
   why  GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious Package in flatmap-stream, https://osv.dev/vulnerability/GHSA-9x64-5r7x-2q53
        version removed from the npm registry
-  do   Do not install it. Remove it: upgrade or drop the package that depends on it.
+  do   Do not install it. Remove it: upgrade or drop event-stream@3.3.6, which pulls it in.
        Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.
 
 MALWARE  ua-parser-js@0.7.29
@@ -74,7 +76,12 @@ Below the table, `ACTION REQUIRED` says what to do about each package that meets
 `LOCKFILE` (an entry that fetches something else; with the `git log` command that finds
 the change), `HIJACK?` (a likely takeover; pin the previous version and `npm diff`
 against it), `EXPLOITED` (in CISA KEV) and `VULNERABLE`. Commands quote what came from
-the lockfile, so they are safe to paste.
+the lockfile, so they are safe to paste. `via` names the direct dependencies of the
+project that a package comes in through (or says it is one), from the lockfile's
+dependency graph, so the advice says which of your own dependencies to upgrade, or to
+override the package in. The JSON report has them as `introducedBy` (at most 5, with
+`introducedByCount`), the CSV as `introduced_by`. Yarn 1 records no roots of its own:
+there they come from the `package.json` next to the lockfile.
 
 In a terminal, failing rows, the action block and the verdict are colored. `NO_COLOR`
 turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal, as in CI
@@ -109,6 +116,7 @@ with exit code `2` rather than risk a package going unread.
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
+| `--no-content` | do not download suspicious tarballs to compare their contents |
 | `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default `.deepwatch-cache` |
 | `--osv-url <url>` | OSV API base, default `https://api.osv.dev` |
 
@@ -190,6 +198,36 @@ a missing version of a package npmjs knows counts as removed. Only the fields
 above are kept: dependency names, the provenance repository and workflow, and whether
 the publisher is new, but never maintainer or publisher names and e-mails.
 
+## Package contents
+
+Metadata shows a takeover only when it changes something visible: a new install
+script, a new publisher. Malware added to an install script the package already had
+changes none of that. So for each version that a scan reads closely, deepwatch also
+downloads its tarball and the previous version's, and compares what they contain. A
+version is read closely when it was uploaded in the last 30 days and has a hijack
+signal or an install script: usually a handful of packages. At most 20 are read per
+run (the rest are named in a warning), and a tarball over 32 MB is skipped.
+
+| Problem | Points |
+| --- | --- |
+| The tarball does not match the lockfile's integrity hash | +60 |
+| The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | +50 |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, or starts to both run commands and use the network | +40 |
+| A new or changed file with javascript-obfuscator names (`_0x1a2b`) | +25 |
+| A new executable (ELF, Mach-O, Windows PE) | +25 |
+
+Code run at install time is the files the install hooks name (`node install.js`,
+`sh setup.sh`, inline `node -e`) and the local files they `require` or `import`. The
+checks compare it with the previous version, so a package that has always downloaded
+its binary at install time (esbuild, sharp) is not flagged, while one that starts
+reading `~/.npmrc` is. A first release is judged on its own: only reading credentials
+and evaluating decoded code count there. Each finding names the file and line.
+
+Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside
+the package, and a gzip bomb or an archive with too many entries is refused with a
+warning. A download that fails is a warning too, never a pass in disguise: the report
+says which packages were not read. `--no-content` turns the check off.
+
 ## Inspect a package
 
 `deepwatch inspect <name@version>` looks into one version, for deciding whether it was
@@ -261,13 +299,57 @@ Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the plain
 check applies to it. git and local packages are not checked. Text from the lockfile, the
 registry and advisories is printed without control, zero-width or bidi characters.
 
+## Typosquatting
+
+The names the project itself depends on (its lockfile root, workspaces and
+`package.json`), and the names a release newly added as dependencies, are compared
+offline with about 7,900 popular npm names: the 5,000 most downloaded and the ones most
+packages depend on, from [npm-high-impact](https://github.com/wooorm/npm-high-impact)
+(MIT). A popular name itself is never flagged.
+
+| Looks like a popular package because | Points |
+| --- | --- |
+| Only separators differ (`crossenv`, `babelcli`) | +25 |
+| A popular name with `js` or `node` around it (`nodemailer-js`, `node-lodash`) | +25 |
+| Letters that look alike (`rnocha`, `1odash`) | +25 |
+| One letter off, for names of 6 letters or more (`mongose`, `expres`); a trailing `s` or digit added is not counted | +25 |
+
+Measured on the 15,000 high-impact packages outside the list (all legitimate), 0.62%
+are flagged; of 38 known typosquats (the 2017 crossenv campaign and others), 27 are
+caught, and most of the rest imitate names that are not npm packages (ffmpeg, opencv).
+A typosquat does not fail `--fail-on suspect` alone, nor with a fresh release (45): some
+legitimate packages have names close to popular ones (`wouter`, `tslog`), and they must
+not fail on each of their releases. With a new install script, a new publisher or code
+that newly reads credentials, it does.
+
+## Dependency confusion
+
+A package from a private registry whose name is free, or taken, on public npmjs is a
+dependency confusion risk: an install that misses the private registry setting (a new
+CI runner, a developer machine, `npm install` without the lockfile) takes the public
+package. For every package the lockfile records on a registry other than npmjs,
+deepwatch asks npmjs:
+
+| Finding | Points |
+| --- | --- |
+| npmjs has a package of the same name but not this version: the text says whether its latest is higher | +40 |
+| The package's scope is sent to a private registry by an `.npmrc`, yet npmjs has this very version | +40 |
+| An unscoped name nobody owns on npmjs | warning: claim it, or move it under a scope you own |
+
+A proxy registry (Artifactory, Verdaccio) that mirrors npmjs serves public packages too:
+when npmjs has the same version, the package is taken as a mirror and remembered in
+`confusion.json`. A proxy that has already served a public package under an unscoped
+internal name looks just like such a mirror, and is not caught; mapping internal scopes
+to the private registry in `.npmrc` closes that gap. These findings alone do not fail
+`--fail-on suspect`: the lockfile still pins the private URL.
+
 ## In CI
 
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
 
 ```sh
-npx deepwatch-cli@0.2.0 update                       # once a day, or when the cache is empty
-npx deepwatch-cli@0.2.0 scan --offline --json report.json   # finds the lockfile
+npx deepwatch-cli@0.3.0 update                       # once a day, or when the cache is empty
+npx deepwatch-cli@0.3.0 scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
 ```
 
@@ -283,7 +365,7 @@ In GitHub Actions:
     path: .deepwatch-cache
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx deepwatch-cli@0.2.0 scan --json report.json
+- run: npx deepwatch-cli@0.3.0 scan --json report.json
 - run: npm ci
 ```
 
@@ -312,6 +394,7 @@ annotations on outside GitHub Actions.
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
 | Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
+| Package contents | the tarballs of suspicious versions and of the version before each | verdicts cached in `content.json` |
 
 KEV and EPSS are kept in `.deepwatch-cache/` (about 8 MB) and re-downloaded after
 24 hours. A download is checked before it replaces the cache; if it fails, the old

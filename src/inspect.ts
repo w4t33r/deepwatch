@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { actionFor } from './actions.ts';
 import { queryOsv } from './advisories/osv.ts';
+import { checkContents, wantsContentCheck } from './content/check.ts';
 import { paint } from './color.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
@@ -41,6 +42,8 @@ export interface InspectOptions {
   registry?: string;
   /** Show this package's entries in a lockfile, and check them for tampering. */
   lockfile?: string;
+  /** Read the tarball when a scan would (`--no-content` turns it off). Default true. */
+  content?: boolean;
   offline?: boolean;
   osvUrl?: string;
   kevUrls?: string[];
@@ -93,6 +96,8 @@ export interface Inspection {
     copies: Array<{ path: string; resolved?: string; integrity?: string; dev: boolean; optional: boolean }>;
     signals: Signal[];
   };
+  /** Whether the tarball was read; its signals are in `finding`. */
+  contents: { checked: boolean; note?: string };
   /** Score, signals and advisories as a scan would report them; absent when nothing was found. */
   finding?: Finding;
   failOn: FailOn;
@@ -101,6 +106,13 @@ export interface Inspection {
 }
 
 const NPMJS = 'https://registry.npmjs.org';
+const CONTENT_CODES: ReadonlySet<string> = new Set([
+  'manifest-mismatch',
+  'install-capability-added',
+  'obfuscated-code',
+  'new-binary',
+  'content-integrity-mismatch',
+]);
 
 export async function inspect(opts: InspectOptions): Promise<Inspection> {
   const now = opts.now ?? (() => new Date());
@@ -124,7 +136,10 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
 
   // The lockfile is only read, never fetched from: a tampered URL there is not requested.
   const lock = opts.lockfile ? await lockfileView(opts.lockfile, id, opts.env ?? process.env, warnings) : undefined;
-  if (lock?.pkg) Object.assign(pkg, { paths: lock.pkg.paths, dev: lock.pkg.dev, optional: lock.pkg.optional });
+  if (lock?.pkg) {
+    Object.assign(pkg, { paths: lock.pkg.paths, dev: lock.pkg.dev, optional: lock.pkg.optional });
+    if (lock.pkg.integrity) pkg.integrity = lock.pkg.integrity;
+  }
 
   const http = opts.http && { http: opts.http };
   const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...http };
@@ -161,10 +176,23 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
 
   // A name the registry never had was not removed: no registry signal for it.
   const scanned = facts && status !== 'unknown-package' ? asScanned(facts, now(), cooldownHours) : undefined;
-  const signals: Signal[] = [
-    ...(lock?.signals ?? []),
-    ...(scanned ? hijackSignals(scanned, now(), cooldownHours) : []),
-  ];
+  const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
+  const signals: Signal[] = [...(lock?.signals ?? []), ...registrySignals];
+  // The same rule as a scan, so the verdict stays the same; a tampered lockfile URL is never fetched.
+  let contents: Inspection['contents'] = { checked: false, note: 'turned off (--no-content)' };
+  if (opts.content !== false) {
+    if (scanned && wantsContentCheck(scanned, registrySignals)) {
+      const found = await checkContents([{ pkg, tarball: pkg.resolved as string, facts: scanned }], {
+        cacheDir: opts.cacheDir,
+        ...http,
+      });
+      warnings.push(...found.warnings);
+      signals.push(...(found.signals.get(id) ?? []));
+      contents = found.checked.length > 0 ? { checked: true } : { checked: false, note: 'could not be read' };
+    } else {
+      contents = { checked: false, note: 'not read: no registry signal and no install script in a recent upload' };
+    }
+  }
   const [finding] = buildFindings([pkg], osv.byPackage, osv.advisories, intel, opts.failOn, new Map([[id, signals]]));
   if (finding && facts?.previous) finding.previous = facts.previous.version;
 
@@ -181,6 +209,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     },
     registry: registryView(status, version, facts, found.docs),
     ...(lock && { lockfile: { path: opts.lockfile as string, copies: lock.copies, signals: lock.signals } }),
+    contents,
     ...(finding && { finding }),
     failOn: opts.failOn,
     failed: finding?.failing ?? false,
@@ -389,6 +418,15 @@ export function renderInspection(i: Inspection, color = false): string {
     out.push(`  ${clean(head)}: ${clean(a.summary ?? '', 100)}`);
     out.push(`    https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`);
     if (a.reasons.length > 0) out.push(`    ${clean(reasons(a.reasons))}`);
+  }
+
+  out.push('', c.bold('Contents'));
+  if (!i.contents.checked) out.push(`  ${i.contents.note ?? 'not read'}`);
+  else {
+    const found = (i.finding?.signals ?? []).filter((s) => CONTENT_CODES.has(s.code));
+    out.push(...(found.length > 0
+      ? found.map((s) => `  ${clean(s.text, 200)} +${s.points}`)
+      : ['  no new capability in install-time code, no new executable or obfuscated file']));
   }
 
   if (i.lockfile) {

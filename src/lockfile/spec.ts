@@ -13,11 +13,13 @@ export function splitNameSpec(text: string): { name: string; spec: string } | un
 
 /**
  * The real package behind a dependency spec: `npm:ms@2.0.0` (an alias) -> ms; anything
- * else keeps the given name.
+ * else keeps the given name, including Yarn 2+'s `npm:^4.3.4`, which is only a range.
  */
 export function realName(name: string, spec: string): string {
   if (!spec.startsWith('npm:')) return name;
-  return splitNameSpec(spec.slice(4))?.name ?? spec.slice(4);
+  const rest = spec.slice(4);
+  if (rest === '' || /^[\d^~<>=*v]/.test(rest)) return name;
+  return splitNameSpec(rest)?.name ?? rest;
 }
 
 /** git, GitHub shorthand or a git URL. */

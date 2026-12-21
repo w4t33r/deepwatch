@@ -290,6 +290,7 @@ describe('deepwatch scan', () => {
       vulnerable: 3,
       flagged: 0,
       lockfileIssues: 0,
+      contentChecked: 0,
       failing: 2,
     });
     assert.equal(report.intel?.epss.pastScoreDate, '2026-11-20');
@@ -307,7 +308,7 @@ describe('deepwatch scan', () => {
     const lines = (await readFile(csv, 'utf8')).trim().split('\r\n');
     assert.equal(
       lines[0],
-      'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons,hijack_score,signals',
+      'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons,hijack_score,signals,introduced_by',
     );
     assert.equal(lines.length, 4);
   });

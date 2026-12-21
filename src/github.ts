@@ -45,7 +45,7 @@ export function annotations(report: Report, workspace: string, cwd: string): Ann
 
 function errorAnnotation(f: Finding, lockfile: string, file: string | undefined): string {
   const a = actionFor(f, lockfile);
-  const message = [...a.why, 'What to do:', ...a.steps.map((s, i) => `${i + 1}. ${s}`)].join('\n');
+  const message = [...(a.via ? [`Via: ${a.via}`] : []), ...a.why, 'What to do:', ...a.steps.map((s, i) => `${i + 1}. ${s}`)].join('\n');
   return command('error', { file, line: f.line, title: `deepwatch: ${ACTION_LABELS[a.kind]} ${a.pkg}` }, message);
 }
 
@@ -128,7 +128,7 @@ export function stepSummary(report: Report, leftOut = 0): string {
 function actionMarkdown(a: Action): string[] {
   return [
     '',
-    `**${ACTION_LABELS[a.kind]}** ${code(a.pkg)} at ${code(a.at)}`,
+    `**${ACTION_LABELS[a.kind]}** ${code(a.pkg)} at ${code(a.at)}${a.via ? `, ${md(a.via)}` : ''}`,
     '',
     ...a.why.map((w) => `- ${md(w)}`),
     '',

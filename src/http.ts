@@ -71,12 +71,36 @@ export function fetchJson(
   });
 }
 
-/** Fetch a file as raw bytes (e.g. a .csv.gz). */
-export function fetchBytes(url: string, opts: HttpOptions = {}): Promise<Uint8Array> {
+/** A download refused for its size: not retried, and not a service failure. */
+export class TooLargeError extends Error {
+  override name = 'TooLargeError';
+}
+
+/**
+ * Fetch a file as raw bytes (e.g. a .csv.gz). With `maxBytes`, a body that announces or
+ * turns out to be larger is cut off with a TooLargeError instead of read into memory.
+ */
+export function fetchBytes(url: string, opts: HttpOptions = {}, maxBytes?: number): Promise<Uint8Array> {
   return fetchBody(url, {}, opts, async (res) => {
+    if (maxBytes !== undefined) {
+      const announced = Number(res.headers.get('content-length'));
+      if (announced > maxBytes) {
+        await res.body?.cancel();
+        throw new TooLargeError(`${url}: ${announced} bytes, more than ${maxBytes}`);
+      }
+    }
     try {
-      return new Uint8Array(await res.arrayBuffer());
+      if (maxBytes === undefined || !res.body) return new Uint8Array(await res.arrayBuffer());
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of res.body) {
+        total += chunk.length;
+        if (total > maxBytes) throw new TooLargeError(`${url}: more than ${maxBytes} bytes`);
+        chunks.push(chunk);
+      }
+      return new Uint8Array(Buffer.concat(chunks));
     } catch (err) {
+      if (err instanceof TooLargeError) throw err;
       throw new ServiceError(`${url}: download failed: ${(err as Error).message}`);
     }
   });

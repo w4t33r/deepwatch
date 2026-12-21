@@ -1,4 +1,5 @@
 import type { LockedPackage, PackageSource } from '../types.ts';
+import { realName } from './spec.ts';
 
 export interface Entry {
   name: string;
@@ -27,6 +28,23 @@ export interface LockfileData {
    * them, so whoever edits the lockfile could add one.
    */
   specs: Set<string>;
+  /** Names of the project's own dependencies (the real names behind npm aliases). */
+  directNames: Set<string>;
+  /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
+  graph?: DepGraphData;
+}
+
+/** A lockfile's dependency graph between entries, by `Entry.path`. */
+export interface DepGraphData {
+  /** Entries the project depends on directly (lockfile roots and workspaces). */
+  roots: string[];
+  /** An entry (or workspace folder) to the entries it depends on. */
+  edges: Map<string, string[]>;
+  /**
+   * `name@spec` -> entry, for formats whose roots come from package.json (Yarn 1 records
+   * none of its own): the caller adds those roots.
+   */
+  bySpec?: Map<string, string>;
 }
 
 /**
@@ -38,6 +56,13 @@ export class PackageCollector {
   readonly #byId = new Map<string, LockedPackage>();
   readonly #entries: Entry[] = [];
   readonly #specs = new Set<string>();
+  readonly #direct = new Set<string>();
+  #graph: DepGraphData | undefined;
+
+  /** Set the dependency graph, once the parser has read every entry. */
+  graph(graph: DepGraphData): void {
+    this.#graph = graph;
+  }
 
   add(e: Entry): void {
     this.#entries.push(e);
@@ -71,10 +96,19 @@ export class PackageCollector {
     if (typeof spec === 'string' && spec !== '') this.#specs.add(spec);
   }
 
-  /** Record every value of a `{ name: spec }` dependency map. */
+  /** Record a direct dependency of the project by the name it is declared under. */
+  direct(name: string, spec?: unknown): void {
+    if (name === '') return;
+    this.#direct.add(typeof spec === 'string' ? realName(name, spec) : name);
+  }
+
+  /** Record every entry of a `{ name: spec }` dependency map of the project itself. */
   specsOf(deps: unknown): void {
     if (typeof deps !== 'object' || deps === null || Array.isArray(deps)) return;
-    for (const spec of Object.values(deps)) this.spec(spec);
+    for (const [name, spec] of Object.entries(deps)) {
+      this.spec(spec);
+      this.direct(name, spec);
+    }
   }
 
   list(): LockedPackage[] {
@@ -84,7 +118,13 @@ export class PackageCollector {
   }
 
   data(): LockfileData {
-    return { packages: this.list(), entries: [...this.#entries], specs: new Set(this.#specs) };
+    return {
+      packages: this.list(),
+      entries: [...this.#entries],
+      specs: new Set(this.#specs),
+      directNames: new Set(this.#direct),
+      ...(this.#graph && { graph: this.#graph }),
+    };
   }
 }
 

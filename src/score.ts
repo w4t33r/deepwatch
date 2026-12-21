@@ -49,6 +49,13 @@ export interface Finding {
   previous?: string;
   /** 1-based line in the lockfile, best effort: the URL a lockfile signal is about, or the entry. */
   line?: number;
+  /**
+   * The project's direct dependencies (`name@version`) this package comes in through, at
+   * most 5; a direct dependency lists itself. Absent when the lockfile gives no graph.
+   */
+  introducedBy?: string[];
+  /** How many direct dependencies it comes in through, all of them. */
+  introducedByCount?: number;
   failing: boolean;
   advisories: ScoredAdvisory[];
 }

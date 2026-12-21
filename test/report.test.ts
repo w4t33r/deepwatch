@@ -35,6 +35,7 @@ const report = (findings: Finding[]): Report => ({
     vulnerable: findings.filter((f) => f.advisories.length > 0).length,
     flagged: findings.filter((f) => f.signals.length > 0).length,
     lockfileIssues: 0,
+    contentChecked: 0,
     failing: findings.filter((f) => f.failing).length,
   },
   warnings: [],
@@ -75,7 +76,7 @@ it('shows hijack signals first, then advisory reasons, in WHY and CSV', () => {
   );
   assert.match(text, /1 with hijack signals, 1 at --fail-on score >= 40: FAIL/);
   const row = renderCsv(report([flagged])).split('\r\n')[1] ?? '';
-  assert.ok(row.endsWith(',60,"published 3 h ago +20; new install script: postinstall ""node setup.js"" +40"'), row);
+  assert.ok(row.endsWith(',60,"published 3 h ago +20; new install script: postinstall ""node setup.js"" +40",'), row);
 });
 
 it('prints names and reasons from outside without escapes or bidi characters', () => {

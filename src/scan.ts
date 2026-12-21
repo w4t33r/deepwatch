@@ -1,15 +1,20 @@
 import { readFile } from 'node:fs/promises';
 
 import { queryOsv } from './advisories/osv.ts';
+import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
+import { INTRODUCED_MAX, introducedBy } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestSpecs } from './lockfile/tamper.ts';
-import { checkRegistry } from './registry/registry.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
+import { checkConfusion } from './registry/confusion.ts';
+import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
+import { TYPOSQUAT_POINTS, typosquatOf } from './registry/typosquat.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
+import { clean } from './text.ts';
 import type { Env, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -24,6 +29,8 @@ export interface ScanOptions {
   cooldownHours?: number;
   /** More registries that lockfile URLs may point to (`--registry`), besides npmjs and .npmrc. */
   registries?: string[];
+  /** Read the tarballs of suspicious versions (`--no-content` turns it off). Default true. */
+  content?: boolean;
   /** For `npm_config_registry` and `npm_config_userconfig`. Default: process.env. */
   env?: Env;
   kevUrls?: string[];
@@ -53,6 +60,8 @@ export interface Report {
     flagged: number;
     /** Packages with a lockfile problem: a URL that is not what it should be, no integrity, ... */
     lockfileIssues: number;
+    /** Packages whose tarball contents were read (suspicious versions only). */
+    contentChecked: number;
     failing: number;
   };
   /** Data freshness; absent when no advisory had a CVE to look up. */
@@ -74,7 +83,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const config = await allowedRegistries(opts.lockfile, opts.registries ?? [], opts.env ?? process.env);
   warnings.push(...config.warnings);
-  const specs = new Set([...parsed.specs, ...(await manifestSpecs(opts.lockfile, warnings))]);
+  const manifest = await manifestDeps(opts.lockfile, warnings);
+  const specs = new Set([...parsed.specs, ...manifest.specs]);
   const signals = lockfileSignals(parsed.entries, specs, config.registries);
   if ([...signals.values()].flat().some((s) => s.code === 'lockfile-foreign-host')) {
     warnings.push(
@@ -95,7 +105,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
-  const [osv, facts] = await Promise.all([
+  const [osv, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
@@ -103,11 +113,46 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       cooldownHours,
       ...(opts.http && { http: opts.http }),
     }),
+    checkConfusion(registry.filter(trusted), {
+      cacheDir: opts.cacheDir,
+      privateScopes: config.privateScopes,
+      ...(opts.http && { http: opts.http }),
+    }),
   ]);
-  warnings.push(...facts.warnings);
+  warnings.push(...facts.warnings, ...confusion.warnings);
+  for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
+  const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {
     const found: Signal[] = hijackSignals(f, now(), cooldownHours);
     if (found.length > 0) signals.set(id, [...(signals.get(id) ?? []), ...found]);
+    const pkg = registry.find((p) => `${p.name}@${p.version}` === id);
+    if (pkg && wantsContentCheck(f, found)) {
+      targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, points: found.reduce((n, s) => n + s.points, 0) });
+    }
+  }
+
+  // Typosquats among the names the project chose, and the names a release newly added.
+  const added = [...facts.facts.values()].flatMap((f) =>
+    f.previous ? (f.current?.dependencies ?? []).filter((d) => !f.previous?.dependencies?.includes(d)) : [],
+  );
+  for (const name of new Set([...parsed.directNames, ...manifest.names, ...added])) {
+    const squat = typosquatOf(name);
+    if (!squat) continue;
+    for (const p of registry.filter((r) => r.name === name)) {
+      const id = `${p.name}@${p.version}`;
+      const text = `name looks like the popular ${clean(squat.target, 60)} (${squat.how})`;
+      signals.set(id, [...(signals.get(id) ?? []), { code: 'typosquat', text, points: TYPOSQUAT_POINTS }]);
+    }
+  }
+
+  let contentChecked = 0;
+  if (opts.content !== false && targets.length > 0) {
+    // The most suspicious first, so a limit leaves out the least.
+    targets.sort((a, b) => b.points - a.points || (a.pkg.name < b.pkg.name ? -1 : 1));
+    const contents = await checkContents(targets, { cacheDir: opts.cacheDir, ...(opts.http && { http: opts.http }) });
+    warnings.push(...contents.warnings);
+    contentChecked = contents.checked.length;
+    for (const [id, found] of contents.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   }
 
   const cves = new Set([...osv.advisories.values()].flatMap((a) => a.cves));
@@ -127,7 +172,14 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   // Every package: a tampered entry may not look like a registry package at all.
   const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
   const lines = new LineFinder(text);
+  // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
+  const via = introducedBy(parsed, manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]));
   for (const f of findings) {
+    const direct = via.get(`${f.name}@${f.version}`);
+    if (direct) {
+      f.introducedBy = direct.slice(0, INTRODUCED_MAX);
+      f.introducedByCount = direct.length;
+    }
     const previous = facts.facts.get(`${f.name}@${f.version}`)?.previous?.version;
     if (previous !== undefined) f.previous = previous;
     const line = lines.line(f.paths[0], f.signals.flatMap((s) => s.url ?? []));
@@ -148,6 +200,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       vulnerable: findings.filter((f) => f.advisories.length > 0).length,
       flagged: findings.filter((f) => f.signals.some((s) => !s.code.startsWith('lockfile-'))).length,
       lockfileIssues: findings.filter((f) => f.signals.some((s) => s.code.startsWith('lockfile-'))).length,
+      contentChecked,
       failing,
     },
     warnings,

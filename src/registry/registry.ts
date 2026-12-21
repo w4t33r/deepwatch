@@ -550,7 +550,7 @@ export function tarballUrl(pkg: Pick<LockedPackage, 'name' | 'version' | 'resolv
 }
 
 /** `https://host/path/@s/n/-/n-1.0.0.tgz` -> `https://host/path`: ask the same registry. */
-function registryBase(name: string, tarball: string): string {
+export function registryBase(name: string, tarball: string): string {
   const at = tarball.indexOf(`/${name}/-/`);
   return at === -1 ? new URL(tarball).origin : tarball.slice(0, at);
 }

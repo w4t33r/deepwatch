@@ -22,6 +22,8 @@ export interface Action {
   pkg: string;
   /** Where it sits in the lockfile: an install path or a lockfile key. */
   at: string;
+  /** How it gets in: "a direct dependency", or the direct dependencies it comes through. */
+  via?: string;
   /** The evidence: signals and advisories, with links. */
   why: string[];
   /** What to do, in order. Commands quote what came from outside. */
@@ -59,11 +61,19 @@ export function actionKind(f: Finding): ActionKind {
 export function actionFor(f: Finding, lockfile: string): Action {
   const kind = actionKind(f);
   const id = `${f.name}@${f.version}`;
+  const parents = transitiveParents(f);
+  const via = viaText(f);
   const base = {
     kind,
     pkg: clean(`${id}${f.dev ? ' (dev)' : ''}`, 80),
     at: clean(f.paths[0] ?? '-', 120),
+    ...(via !== undefined && { via }),
   };
+  /** For a transitive package: how to get the fix in through what pulls it in. */
+  const forceFix = (fix: string, note = '') =>
+    parents
+      ? `Upgrade to ${clean(fix, 40)}${note}: upgrade ${parents} to a release that pulls it in, or force it with npm overrides, Yarn resolutions or pnpm.overrides.`
+      : `Upgrade to ${clean(fix, 40)}.`;
   const registrySignals = f.signals.filter((s) => !isLockfileSignal(s));
   switch (kind) {
     case 'malware':
@@ -75,8 +85,8 @@ export function actionFor(f: Finding, lockfile: string): Action {
         ],
         steps: [
           f.fix
-            ? `Do not install it. Upgrade to ${clean(f.fix, 40)}, or drop the package that depends on it.`
-            : 'Do not install it. Remove it: upgrade or drop the package that depends on it.',
+            ? `Do not install it. Upgrade to ${clean(f.fix, 40)}, or ${parents ? `drop ${parents}, which pulls it in` : 'drop the package that depends on it'}.`
+            : `Do not install it. Remove it: ${parents ? `upgrade or drop ${parents}, which pulls it in` : isDirect(f) ? 'take it out of package.json' : 'upgrade or drop the package that depends on it'}.`,
           'Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.',
         ],
       };
@@ -119,7 +129,9 @@ export function actionFor(f: Finding, lockfile: string): Action {
         why: f.advisories.filter((a) => a.kev).map(describe),
         steps: [
           f.fix
-            ? `Upgrade to ${clean(f.fix, 40)}: this vulnerability is exploited in the wild.`
+            ? parents
+              ? forceFix(f.fix, ', it is exploited in the wild')
+              : `Upgrade to ${clean(f.fix, 40)}: this vulnerability is exploited in the wild.`
             : 'No fixed version yet, and it is exploited in the wild: replace it, or keep what uses it away from untrusted input.',
         ],
       };
@@ -134,7 +146,7 @@ export function actionFor(f: Finding, lockfile: string): Action {
         ],
         steps: [
           f.fix
-            ? `Upgrade to ${clean(f.fix, 40)}.`
+            ? forceFix(f.fix)
             : 'No single version fixes every advisory: check each one for a fix or a workaround.',
         ],
       };
@@ -149,6 +161,23 @@ function describe(a: ScoredAdvisory): string {
   const severity = a.severity ? ` (${a.severity})` : '';
   const summary = a.summary ? `: ${clean(a.summary, SUMMARY_MAX)}` : '';
   return `${id}${severity}${kev}${summary}, https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
+}
+
+function isDirect(f: Finding): boolean {
+  return f.introducedBy?.includes(`${f.name}@${f.version}`) === true;
+}
+
+/** The direct dependencies a transitive package comes through, as text; undefined if direct or unknown. */
+function transitiveParents(f: Finding): string | undefined {
+  if (!f.introducedBy || f.introducedBy.length === 0 || isDirect(f)) return undefined;
+  const more = (f.introducedByCount ?? f.introducedBy.length) - f.introducedBy.length;
+  return `${f.introducedBy.map((p) => clean(p, 80)).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
+function viaText(f: Finding): string | undefined {
+  if (isDirect(f)) return 'a direct dependency';
+  const parents = transitiveParents(f);
+  return parents ? `comes in through ${parents}` : undefined;
 }
 
 function isLockfileSignal(s: Pick<Signal, 'code'>): boolean {

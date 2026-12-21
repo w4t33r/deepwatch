@@ -148,7 +148,7 @@ version before it on the registry, and looks for what a takeover tends to change
 | --- | --- |
 | The version was removed from the npm registry (npm removes malware) | +60 |
 | A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
-| An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...) | +30 |
+| An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), new or changed since the previous version | +30 |
 | No provenance, while the previous version had it | +30 |
 | Provenance names another repository or workflow than the previous version's | +30 |
 | The first release by an npm account that published no earlier version (within the cooldown) | +25 |
@@ -166,7 +166,10 @@ A fresh release alone (20) is reported but does not fail, nor does a fresh burst
 A revival counts the time since the package last published any version, so a backport
 to an old release line is not one; coa 2.0.3 came three years after 2.0.2, with a new
 install script. The install command check reads only the command in `package.json`,
-for every recent version with an install script, not only new ones. Dev dependencies get no
+for every recent version with an install script, not only new ones; a risky command the
+previous version had verbatim is shown with no points, so a package that has always
+installed that way does not fail on every fresh release, while a hook rewritten into a
+payload still does (+30 with `fresh` is 50). Dev dependencies get no
 discount here: CI installs them and runs their install scripts. The text of a new
 install script is shown with control characters stripped, so it cannot inject
 terminal escape sequences.

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
-import type { Signal, SignalCode } from '../types.ts';
+import type { Env, Signal, SignalCode } from '../types.ts';
 import type { Entry } from './collect.ts';
 
 /**
@@ -32,8 +32,6 @@ const URL_CODES: ReadonlySet<SignalCode> = new Set([
   'lockfile-foreign-host',
   'lockfile-undeclared-url',
 ]);
-
-export type Env = Readonly<Record<string, string | undefined>>;
 
 interface Registry {
   /** `host/path/`, without the scheme: http and https copies of a URL match the same registry. */
@@ -116,20 +114,20 @@ function entrySignals(
   const key = `${url.host}${url.pathname}`;
   const base = bases.find((b) => key.startsWith(b.key));
   if (url.protocol === 'http:' && !base?.http) {
-    found.push(signal('lockfile-http', 'lockfile URL uses plain http', LOCKFILE_POINTS.http));
+    found.push(signal('lockfile-http', 'lockfile URL uses plain http', LOCKFILE_POINTS.http, key));
   }
   const shown = clean(`${url.host}${url.pathname}`, 90);
   if (declared.has(key)) {
     // The project asked for this URL itself.
   } else if (base === undefined && e.source === 'registry') {
     const text = `lockfile URL on ${url.host}, not a configured registry`;
-    found.unshift(signal('lockfile-foreign-host', text, LOCKFILE_POINTS.foreignHost));
+    found.unshift(signal('lockfile-foreign-host', text, LOCKFILE_POINTS.foreignHost, key));
   } else if (base === undefined) {
     const text = `URL tarball no project package.json asks for: ${shown}`;
-    found.unshift(signal('lockfile-undeclared-url', text, LOCKFILE_POINTS.undeclaredUrl));
+    found.unshift(signal('lockfile-undeclared-url', text, LOCKFILE_POINTS.undeclaredUrl, key));
   } else if (!namesPackage(key.slice(base.key.length), e.name, e.version, base.strict)) {
     const text = `lockfile URL is for another package or version: ${shown}`;
-    found.unshift(signal('lockfile-url-mismatch', text, LOCKFILE_POINTS.urlMismatch));
+    found.unshift(signal('lockfile-url-mismatch', text, LOCKFILE_POINTS.urlMismatch, key));
   }
   return [...found, ...later];
 }
@@ -268,8 +266,8 @@ export async function manifestSpecs(lockfile: string, warnings: string[]): Promi
   return specs;
 }
 
-function signal(code: SignalCode, text: string, points: number): Signal {
-  return { code, text, points };
+function signal(code: SignalCode, text: string, points: number, url?: string): Signal {
+  return url === undefined ? { code, text, points } : { code, text, points, url };
 }
 
 /** An http(s) URL, or undefined. */

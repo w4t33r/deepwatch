@@ -1,3 +1,6 @@
+/** Environment variables, as process.env or a stand-in for tests. */
+export type Env = Readonly<Record<string, string | undefined>>;
+
 /** Stable id of a signal, for tools that read the report. */
 export type SignalCode =
   | 'removed'
@@ -22,6 +25,8 @@ export interface Signal {
   code: SignalCode;
   text: string;
   points: number;
+  /** For lockfile URL signals: the URL as `host/path`, to search the lockfile's history. */
+  url?: string;
 }
 
 /** Where a locked package comes from, judged by its `resolved` field. */

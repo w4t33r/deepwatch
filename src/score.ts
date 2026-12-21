@@ -45,6 +45,8 @@ export interface Finding {
   kev: boolean;
   /** One version that fixes every advisory, if each has a fix. */
   fix?: string;
+  /** The version before this one on the registry, when the registry check compared them. */
+  previous?: string;
   failing: boolean;
   advisories: ScoredAdvisory[];
 }

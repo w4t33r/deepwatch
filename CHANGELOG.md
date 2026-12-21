@@ -18,6 +18,12 @@ the score, the report format or exit-code policies; a patch version does not.
   `$npm_config_registry`, are read too.
 - Each signal in the JSON report has a stable `code`, and the summary counts
   `lockfileIssues`.
+- `ACTION REQUIRED` below the table: for each package that meets `--fail-on`, most
+  serious first, where it is in the lockfile, the evidence with advisory links, and
+  what to do (with a safely quoted `git log -S` or `npm diff` command where it helps).
+  Findings record the `previous` version, and lockfile URL signals their `url`.
+- Colors in a terminal: failing rows, the action block and the verdict. `NO_COLOR` and
+  `FORCE_COLOR` are honored.
 - Hijack signals: a new dependency in a patch or minor release (+25), the first release
   by an npm account that published no earlier version (+25, within the cooldown; a
   trusted publisher does not count), provenance from another repository or workflow

@@ -5,11 +5,12 @@ import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel } from './intel/cache.ts';
 import { findLockfile } from './lockfile/index.ts';
-import type { Env } from './lockfile/tamper.ts';
+import { paint } from './color.ts';
 import { renderCsv, renderTable, summaryLine } from './report.ts';
 import { scan } from './scan.ts';
 import { parseFailOn } from './score.ts';
 import { clean } from './text.ts';
+import type { Env } from './types.ts';
 import { VERSION } from './version.ts';
 
 /** Exit codes: the CI contract. */
@@ -18,6 +19,8 @@ export const EXIT = { pass: 0, fail: 1, error: 2 } as const;
 export interface Io {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
+  /** Whether each stream gets ANSI colors (see useColor). Default: neither. */
+  color?: { stdout: boolean; stderr: boolean };
 }
 
 /** Overrides for tests: network stand-ins and fixed time. */
@@ -129,13 +132,14 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     ...(deps.now && { now: deps.now }),
   });
 
-  for (const w of report.warnings) io.stderr(`warning: ${clean(w)}\n`);
+  const warn = paint(io.color?.stderr ?? false).yellow('warning:');
+  for (const w of report.warnings) io.stderr(`${warn} ${clean(w)}\n`);
   const json = `${JSON.stringify(report, null, 2)}\n`;
   if (values.json === '-') {
     io.stdout(json);
-    io.stderr(`${summaryLine(report)}\n`);
+    io.stderr(`${summaryLine(report, io.color?.stderr ?? false)}\n`);
   } else {
-    io.stdout(renderTable(report));
+    io.stdout(renderTable(report, io.color?.stdout ?? false));
     if (values.json) await writeOutput(values.json, json);
   }
   if (values.csv) await writeOutput(values.csv, renderCsv(report));

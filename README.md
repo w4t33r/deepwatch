@@ -46,6 +46,18 @@ deepwatch --version
       21  lodash@4.17.20              4.18.0    4  EPSS 0.21 (top 2.4%) +6; HIGH +15
       21  minimist@1.2.5              1.2.6     1  EPSS 0.05 (top 7.9%) +1; CRITICAL +20
 
+ACTION REQUIRED: 2 package(s)
+
+MALWARE  flatmap-stream@0.1.1 (dev)
+  at   node_modules/flatmap-stream
+  why  GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious Package in flatmap-stream, https://osv.dev/vulnerability/GHSA-9x64-5r7x-2q53
+       version removed from the npm registry
+  do   Do not install it. Remove it: upgrade or drop the package that depends on it.
+       Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.
+
+MALWARE  ua-parser-js@0.7.29
+  ...
+
 5 package(s) checked, 1 not checked, 4 with advisories, 2 with hijack signals, 2 at --fail-on suspect: FAIL
 ```
 
@@ -55,6 +67,17 @@ version that closes every advisory of the package; `remove` means malware with n
 version. Packages from git, local files or plain URLs are not checked for advisories (an
 advisory for a registry name does not apply to them) and are listed in a warning; a plain
 URL that the project did not ask for is a [lockfile problem](#lockfile-checks).
+
+Below the table, `ACTION REQUIRED` says what to do about each package that meets
+`--fail-on`, most serious first: `MALWARE` (an advisory, or a version npm removed),
+`LOCKFILE` (an entry that fetches something else; with the `git log` command that finds
+the change), `HIJACK?` (a likely takeover; pin the previous version and `npm diff`
+against it), `EXPLOITED` (in CISA KEV) and `VULNERABLE`. Commands quote what came from
+the lockfile, so they are safe to paste.
+
+In a terminal, failing rows, the action block and the verdict are colored. `NO_COLOR`
+turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal, as in CI
+logs (`FORCE_COLOR=0` turns them off).
 
 ## Lockfiles
 

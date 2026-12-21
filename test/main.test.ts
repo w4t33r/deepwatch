@@ -101,6 +101,9 @@ describe('deepwatch scan', () => {
       /4 package\(s\) checked, 1 not checked, 3 with advisories, 0 with hijack signals, 2 at --fail-on suspect: FAIL/,
     );
     assert.match(stderr, /warning: 1 package\(s\) not from the registry were not checked: from-git@1\.0\.0 \(git\)/);
+    assert.match(stdout, /\nACTION REQUIRED: 2 package\(s\)\n\nMALWARE  flatmap-stream@0\.1\.1 \(dev\)\n/);
+    assert.match(stdout, /\nMALWARE  ua-parser-js@0\.7\.29\n[^]*Upgrade to 0\.7\.30, or drop the package that depends on it/);
+    assert.doesNotMatch(stdout + stderr, /\u001b/, 'no color unless asked');
   });
 
   it('applies --fail-on', async () => {
@@ -144,6 +147,7 @@ describe('deepwatch scan', () => {
     it('fails the default policy on a fresh release with a new install script', async () => {
       const { code, stdout } = await run(['scan', CLEAN], network(hijacked));
       assert.equal(code, 1);
+      assert.match(stdout, /HIJACK\?  left-pad@1\.3\.0\n[^]*Hold it back: pin 1\.2\.0 [^]*npm diff --diff=left-pad@1\.2\.0 --diff=left-pad@1\.3\.0/);
       assert.match(
         stdout,
         /!\s+60\s+left-pad@1\.3\.0\s+-\s+0\s+published 3 h ago \+20; new install script: postinstall "node x\.js" \+40\n/,

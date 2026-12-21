@@ -74,7 +74,9 @@ jobs:
       - name: CHANGELOG has a section for this version
         env:
           VERSION: ${{ needs.version.outputs.version }}
-        run: grep -qF "## [$VERSION]" CHANGELOG.md || { echo "CHANGELOG.md has no ## [$VERSION] section" >&2; exit 1; }
+        # A block scalar: in a plain one, " #" would start a YAML comment mid-command.
+        run: |
+          grep -qF "## [$VERSION]" CHANGELOG.md || { echo "CHANGELOG.md has no ## [$VERSION] section" >&2; exit 1; }
       - run: node src/cli.ts scan package-lock.json
       - run: npm ci
       - run: npm run check

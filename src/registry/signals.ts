@@ -1,10 +1,6 @@
+import { clean } from '../text.ts';
+import type { Signal } from '../types.ts';
 import type { RegistryFacts } from './registry.ts';
-
-/** Same shape as the vulnerability reasons in score.ts. */
-export interface Signal {
-  text: string;
-  points: number;
-}
 
 export const SIGNAL_POINTS = {
   removed: 60,
@@ -27,14 +23,18 @@ const SCRIPT_PREVIEW = 60;
 export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: number): Signal[] {
   const signals: Signal[] = [];
   if (facts.removed) {
-    signals.push({ text: 'version removed from the npm registry', points: SIGNAL_POINTS.removed });
+    signals.push({
+      code: 'removed',
+      text: 'version removed from the npm registry',
+      points: SIGNAL_POINTS.removed,
+    });
     return signals;
   }
 
   if (facts.publishedAt) {
     const ageMs = now.getTime() - Date.parse(facts.publishedAt);
     if (ageMs >= 0 && ageMs < cooldownHours * 3_600_000) {
-      signals.push({ text: `published ${formatAge(ageMs)} ago`, points: SIGNAL_POINTS.fresh });
+      signals.push({ code: 'fresh', text: `published ${formatAge(ageMs)} ago`, points: SIGNAL_POINTS.fresh });
     }
   }
 
@@ -48,6 +48,7 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
         ? 'an implicit build step (binding.gyp)'
         : hooks.map(([hook, cmd]) => `${hook} "${preview(cmd)}"`).join(', ');
     signals.push({
+      code: 'new-install-script',
       text: previous ? `new install script: ${what}` : `install script in a first release: ${what}`,
       points: SIGNAL_POINTS.newInstallScript,
     });
@@ -55,6 +56,7 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
 
   if (previous?.provenance && !current.provenance) {
     signals.push({
+      code: 'provenance-dropped',
       text: `no provenance (${previous.version} had it)`,
       points: SIGNAL_POINTS.provenanceDropped,
     });
@@ -64,6 +66,7 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
   const after = current.unpackedSize;
   if (before && after && after / before >= SIZE_RATIO && after - before >= SIZE_MIN_GROWTH) {
     signals.push({
+      code: 'size-jump',
       text: `size x${Math.round(after / before)} (${formatBytes(before)} -> ${formatBytes(after)})`,
       points: SIGNAL_POINTS.sizeJump,
     });
@@ -75,13 +78,9 @@ export function signalScore(signals: readonly Signal[]): number {
   return Math.min(100, signals.reduce((sum, s) => sum + s.points, 0));
 }
 
-/**
- * Script text comes from whoever published the package: drop control characters (no
- * terminal escape sequences), collapse whitespace and keep it short.
- */
+/** Script text comes from whoever published the package: make it safe to print, and short. */
 export function preview(text: string): string {
-  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim();
-  return clean.length > SCRIPT_PREVIEW ? `${clean.slice(0, SCRIPT_PREVIEW - 3)}...` : clean;
+  return clean(text, SCRIPT_PREVIEW);
 }
 
 function formatAge(ms: number): string {

@@ -10,8 +10,8 @@ or runs a dependency.
 [![npm](https://img.shields.io/npm/v/deepwatch-cli)](https://www.npmjs.com/package/deepwatch-cli)
 
 > Status: early work (0.x). Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
-> CISA KEV, EPSS with a 30-day trend, registry hijack signals, an explainable score,
-> table/JSON/CSV output and CI exit codes. An allowlist is next.
+> CISA KEV, EPSS with a 30-day trend, registry hijack signals, lockfile tampering checks,
+> an explainable score, table/JSON/CSV output and CI exit codes. An allowlist is next.
 
 ## Install
 
@@ -49,11 +49,12 @@ deepwatch --version
 5 package(s) checked, 1 not checked, 4 with advisories, 2 with hijack signals, 2 at --fail-on suspect: FAIL
 ```
 
-Rows marked `!` meet `--fail-on`. `WHY` lists registry hijack signals first, then
-the reasons of the top advisory, separated by `|`. `FIX` is one version that closes
-every advisory of the package; `remove` means malware with no clean version.
-Packages from git, local files or plain URLs are not checked (an advisory for a
-registry name does not apply to them) and are listed in a warning.
+Rows marked `!` meet `--fail-on`. `WHY` lists lockfile problems and registry hijack
+signals first, then the reasons of the top advisory, separated by `|`. `FIX` is one
+version that closes every advisory of the package; `remove` means malware with no clean
+version. Packages from git, local files or plain URLs are not checked for advisories (an
+advisory for a registry name does not apply to them) and are listed in a warning; a plain
+URL that the project did not ask for is a [lockfile problem](#lockfile-checks).
 
 ## Lockfiles
 
@@ -79,6 +80,7 @@ with exit code `2` rather than risk a package going unread.
 | --- | --- |
 | `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or a score `1`-`100` |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
+| `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
@@ -141,6 +143,43 @@ Bun do not record the registry of a package, so npmjs is assumed: when npmjs has
 no package of that name at all (a private package), that is a warning too, and only
 a missing version of a package npmjs knows counts as removed. Only the fields
 above are kept; maintainer names and e-mails are never stored.
+
+## Lockfile checks
+
+A lockfile is easy to change in a pull request and hard to review: a `resolved` URL
+that points somewhere else looks like any other line, and `npm ci` installs from it.
+deepwatch checks every copy of every package in the lockfile, offline:
+
+| Problem | Points |
+| --- | --- |
+| The URL is on a registry but names another package or version (`registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz` for lodash) | +60 |
+| A registry-shaped URL on a host that is not a configured registry | +60 |
+| A plain URL that no package.json of the project asks for | +60 |
+| The URL uses plain `http://` | +30 |
+| No integrity hash, in a lockfile that records them for other packages | +20 |
+
+The points add to the hijack score, so each of the first three fails `--fail-on suspect`.
+A URL with one of those problems is never requested, not even for the registry check.
+The JSON report gives every signal a stable `code`, such as `lockfile-url-mismatch`.
+
+Configured registries are npmjs and yarnpkg; the `registry` and `@scope:registry`
+settings of the `.npmrc` next to the lockfile and of the user config npm reads
+(`$npm_config_userconfig`, which npm and npx set); `$npm_config_registry`; and every
+`--registry <url>`. On npmjs and yarnpkg a tarball path must be exactly
+`<name>/-/<name without its scope>-<version>.tgz`. Other registries shape their URLs
+their own way (Artifactory, GitHub Packages), so there the path must name the package
+and the version.
+
+What the project asks for comes from the lockfile's root and workspaces (npm, pnpm, Bun,
+Yarn 2+) and from the `package.json` next to the lockfile: a frozen install checks those
+against `package.json`. The dependency specs that a dependency's entry claims are only
+written in the lockfile, so they are not trusted: a registry package that depends on a
+plain URL is flagged too, which is also how some malware fetches its payload from outside
+the registry.
+
+Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the plain-URL
+check applies to it. git and local packages are not checked. Text from the lockfile, the
+registry and advisories is printed without control, zero-width or bidi characters.
 
 ## In CI
 

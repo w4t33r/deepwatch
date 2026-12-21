@@ -5,7 +5,7 @@ import type { Advisory } from '../src/advisories/types.ts';
 import { InputError } from '../src/errors.ts';
 import type { Intel } from '../src/intel/cache.ts';
 import { buildFindings, isFailing, parseFailOn, scoreAdvisory } from '../src/score.ts';
-import type { LockedPackage } from '../src/types.ts';
+import type { LockedPackage, Signal } from '../src/types.ts';
 
 const adv = (over: Partial<Advisory> & { id: string }): Advisory => ({
   aliases: [],
@@ -180,15 +180,15 @@ describe('buildFindings', () => {
   });
 
   describe('with hijack signals', () => {
-    const signals = new Map([
+    const signals = new Map<string, Signal[]>([
       [
         'clean@1.0.0',
         [
-          { text: 'published 3 h ago', points: 20 },
-          { text: 'new install script: postinstall "node x.js"', points: 40 },
+          { code: 'fresh', text: 'published 3 h ago', points: 20 },
+          { code: 'new-install-script', text: 'new install script: postinstall "node x.js"', points: 40 },
         ],
       ],
-      ['plain@1.0.0', [{ text: 'published 3 h ago', points: 20 }]],
+      ['plain@1.0.0', [{ code: 'fresh', text: 'published 3 h ago', points: 20 }]],
     ]);
     const build = (failOn: Parameters<typeof buildFindings>[4]) =>
       buildFindings(pkgs, byPackage, advisories, intel, failOn, signals);

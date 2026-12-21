@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -75,6 +75,8 @@ async function run(args: string[], net = network()) {
     kevUrls: [KEV],
     epssBaseUrl: EPSS,
     now: () => new Date('2026-12-20T13:00:00Z'),
+    // No npm_config_userconfig: the developer's ~/.npmrc must not change the result.
+    env: {},
   };
   const withDefaults = args[0] === 'scan' || args[0] === 'update'
     ? [...args, '--cache-dir', join(await tempDir(), 'cache'), ...(args[0] === 'scan' ? ['--osv-url', OSV] : [])]
@@ -175,6 +177,62 @@ describe('deepwatch scan', () => {
     });
   });
 
+  describe('lockfile tampering', () => {
+    /** A lockfile whose left-pad entry was edited to fetch `resolved` instead. */
+    async function tampered(resolved: string): Promise<string> {
+      const path = join(await tempDir(), 'package-lock.json');
+      const lock = {
+        name: 'app',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'app', dependencies: { 'left-pad': '^1.3.0' } },
+          'node_modules/left-pad': { version: '1.3.0', resolved, integrity: 'sha512-AAAA' },
+        },
+      };
+      await writeFile(path, JSON.stringify(lock));
+      return path;
+    }
+
+    it('fails on a URL for another package, and never fetches it', async () => {
+      const lock = await tampered(`${NPM}/@evil/left-pad/-/left-pad-1.3.0.tgz`);
+      const { code, stdout, calls } = await run(['scan', lock]);
+      assert.equal(code, 1);
+      assert.match(
+        stdout,
+        /!\s+60\s+left-pad@1\.3\.0\s+-\s+0\s+lockfile URL is for another package or version: registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \+60\n/,
+      );
+      assert.match(stdout, /0 with hijack signals, 1 with lockfile problems, 1 at --fail-on suspect: FAIL/);
+      assert.ok(calls.every((c) => !c.url.includes('@evil')), 'the tampered URL is not requested');
+    });
+
+    it('reports the signal code in the JSON report', async () => {
+      const lock = await tampered(`${NPM}/@evil/left-pad/-/left-pad-1.3.0.tgz`);
+      const report = JSON.parse((await run(['scan', lock, '--json', '-'])).stdout) as Report;
+      assert.equal(report.summary.lockfileIssues, 1);
+      assert.deepEqual(report.findings[0]?.signals.map((s) => s.code), ['lockfile-url-mismatch']);
+    });
+
+    it('fails on an unknown registry until --registry names it', async () => {
+      const lock = await tampered('https://npm.internal.example/left-pad/-/left-pad-1.3.0.tgz');
+      const before = await run(['scan', lock]);
+      assert.equal(before.code, 1);
+      assert.match(before.stdout, /lockfile URL on npm\.internal\.example, not a configured registry \+60/);
+      assert.match(before.stderr, /pass --registry <url> or set registry in the \.npmrc next to the lockfile/);
+
+      const internal = (c: Call): Reply | undefined =>
+        c.method === 'HEAD' && c.url.startsWith('https://npm.internal.example/') ? OLD_UPLOAD : undefined;
+      const after = await run(['scan', lock, '--registry', 'https://npm.internal.example'], network(internal));
+      assert.equal(after.code, 0);
+      assert.match(after.stdout, /0 at --fail-on suspect: PASS/);
+    });
+
+    it('rejects a --registry that is not a URL', async () => {
+      const { code, stderr } = await run(['scan', CLEAN, '--registry', 'nope']);
+      assert.equal(code, 2);
+      assert.match(stderr, /--registry must be an http\(s\) URL/);
+    });
+  });
+
   it('prints the JSON report with --json -', async () => {
     const { code, stdout, stderr } = await run(['scan', LOCK, '--json', '-']);
     assert.equal(code, 1);
@@ -186,6 +244,7 @@ describe('deepwatch scan', () => {
       notChecked: 1,
       vulnerable: 3,
       flagged: 0,
+      lockfileIssues: 0,
       failing: 2,
     });
     assert.equal(report.intel?.epss.pastScoreDate, '2026-11-20');

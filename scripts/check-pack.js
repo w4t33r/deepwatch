@@ -5,9 +5,11 @@ import { execFileSync } from 'node:child_process';
 // Run as `npm run check-pack`: npm passes its own entry point in npm_execpath.
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error('run this as `npm run check-pack`');
-const [result] = JSON.parse(
+const packed = JSON.parse(
   execFileSync(process.execPath, [npmCli, 'pack', '--dry-run', '--json'], { encoding: 'utf8' }),
 );
+// npm 11 and older print an array of results; npm 12 an object keyed by package name.
+const [result] = Array.isArray(packed) ? packed : Object.values(packed);
 const files = result.files.map((f) => f.path);
 const allowed = /^(dist\/.+\.js|package\.json|README\.md|LICENSE|CHANGELOG\.md)$/;
 const problems = [

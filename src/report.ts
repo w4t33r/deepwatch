@@ -1,10 +1,12 @@
 import type { Reason } from './score.ts';
 import type { Report } from './scan.ts';
+import { clean } from './text.ts';
 
 /**
  * Terminal table, one row per flagged package, highest score first. Rows that meet
  * --fail-on start with "!". WHY lists hijack signals first, then the reasons of the top
- * advisory, separated by " | ".
+ * advisory, separated by " | ". Names, versions and reasons come from the lockfile, the
+ * registry and advisories, so every cell is made safe to print.
  *
  *     SCORE  PACKAGE               FIX      ADV  WHY
  *   !   100  flatmap-stream@0.1.1  remove     3  malware (MAL-2025-20690)
@@ -14,14 +16,16 @@ import type { Report } from './scan.ts';
 export function renderTable(report: Report): string {
   const lines: string[] = [];
   if (report.findings.length > 0) {
-    const rows = report.findings.map((f) => [
-      f.failing ? '!' : ' ',
-      String(f.score),
-      `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`,
-      f.fix ?? (f.malicious ? 'remove' : '-'),
-      String(f.advisories.length),
-      [formatReasons(f.signals), formatReasons(f.reasons)].filter(Boolean).join(' | '),
-    ]);
+    const rows = report.findings.map((f) =>
+      [
+        f.failing ? '!' : ' ',
+        String(f.score),
+        `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`,
+        f.fix ?? (f.malicious ? 'remove' : '-'),
+        String(f.advisories.length),
+        [formatReasons(f.signals), formatReasons(f.reasons)].filter(Boolean).join(' | '),
+      ].map((cell) => clean(cell) || ' '),
+    );
     const head = [' ', 'SCORE', 'PACKAGE', 'FIX', 'ADV', 'WHY'];
     const width = (col: number) => Math.max(...[head, ...rows].map((r) => (r[col] ?? '').length));
     const right = new Set([1, 4]);
@@ -45,6 +49,7 @@ export function summaryLine(report: Report): string {
     ...(s.notChecked > 0 ? [`${s.notChecked} not checked`] : []),
     `${s.vulnerable} with advisories`,
     `${s.flagged} with hijack signals`,
+    ...(s.lockfileIssues > 0 ? [`${s.lockfileIssues} with lockfile problems`] : []),
     `${s.failing} at --fail-on ${policy}`,
   ];
   return `${parts.join(', ')}: ${report.failed ? 'FAIL' : 'PASS'}`;
@@ -99,10 +104,12 @@ function formatReasons(reasons: readonly Reason[]): string {
 }
 
 /**
- * Quote when needed. A leading =, +, - or @ is prefixed with ' so a spreadsheet does not
- * run it as a formula: package names and advisory text come from outside.
+ * Quote when needed. Package names and advisory text come from outside: control and bidi
+ * characters are dropped, and a leading =, +, - or @ is prefixed with ' so a spreadsheet
+ * does not run it as a formula.
  */
 function csvCell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const text = clean(value);
+  const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }

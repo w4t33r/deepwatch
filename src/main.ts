@@ -5,9 +5,11 @@ import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel } from './intel/cache.ts';
 import { findLockfile } from './lockfile/index.ts';
+import type { Env } from './lockfile/tamper.ts';
 import { renderCsv, renderTable, summaryLine } from './report.ts';
 import { scan } from './scan.ts';
 import { parseFailOn } from './score.ts';
+import { clean } from './text.ts';
 import { VERSION } from './version.ts';
 
 /** Exit codes: the CI contract. */
@@ -24,6 +26,8 @@ export interface Deps {
   kevUrls?: string[];
   epssBaseUrl?: string;
   now?: () => Date;
+  /** Stands in for process.env. */
+  env?: Env;
 }
 
 export const USAGE = `Usage:
@@ -39,6 +43,8 @@ Options for scan:
                          1-100     any score at or above this number
                          none      never
   --cooldown <hours>   a release younger than this counts as fresh. Default: 72
+  --registry <url>     a registry lockfile URLs may point to, besides npmjs and
+                       the .npmrc next to the lockfile (repeatable)
   --json <file>        write the full report as JSON; "-" prints it to stdout
   --csv <file>         write one row per flagged package as CSV
   --offline            take KEV and EPSS from the cache only (OSV and the
@@ -78,7 +84,8 @@ export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Pr
     if (isUsageError(err)) {
       io.stderr(`deepwatch: ${(err as Error).message}\n\n${USAGE}`);
     } else if (err instanceof InputError || err instanceof ServiceError) {
-      io.stderr(`deepwatch: ${err.message}\n`);
+      // Messages can quote the lockfile or a service: print them safely.
+      io.stderr(`deepwatch: ${clean(err.message)}\n`);
     } else {
       io.stderr(`deepwatch: unexpected error: ${(err as Error).stack ?? String(err)}\n`);
     }
@@ -93,6 +100,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     options: {
       'fail-on': { type: 'string', default: 'suspect' },
       cooldown: { type: 'string', default: '72' },
+      registry: { type: 'string', multiple: true },
       json: { type: 'string' },
       csv: { type: 'string' },
       offline: { type: 'boolean', default: false },
@@ -110,6 +118,8 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     lockfile: positionals[0] ?? (await findLockfile(process.cwd())),
     failOn: parseFailOn(values['fail-on']),
     cooldownHours,
+    registries: values.registry ?? [],
+    env: deps.env ?? process.env,
     cacheDir: values['cache-dir'],
     offline: values.offline,
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
@@ -119,7 +129,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     ...(deps.now && { now: deps.now }),
   });
 
-  for (const w of report.warnings) io.stderr(`warning: ${w}\n`);
+  for (const w of report.warnings) io.stderr(`warning: ${clean(w)}\n`);
   const json = `${JSON.stringify(report, null, 2)}\n`;
   if (values.json === '-') {
     io.stdout(json);

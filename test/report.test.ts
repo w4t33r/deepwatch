@@ -34,6 +34,7 @@ const report = (findings: Finding[]): Report => ({
     notChecked: 0,
     vulnerable: findings.filter((f) => f.advisories.length > 0).length,
     flagged: findings.filter((f) => f.signals.length > 0).length,
+    lockfileIssues: 0,
     failing: findings.filter((f) => f.failing).length,
   },
   warnings: [],
@@ -63,8 +64,8 @@ it('shows hijack signals first, then advisory reasons, in WHY and CSV', () => {
     hijackScore: 60,
     failing: true,
     signals: [
-      { text: 'published 3 h ago', points: 20 },
-      { text: 'new install script: postinstall "node setup.js"', points: 40 },
+      { code: 'fresh', text: 'published 3 h ago', points: 20 },
+      { code: 'new-install-script', text: 'new install script: postinstall "node setup.js"', points: 40 },
     ],
   });
   const text = renderTable(report([flagged]));
@@ -75,4 +76,17 @@ it('shows hijack signals first, then advisory reasons, in WHY and CSV', () => {
   assert.match(text, /1 with hijack signals, 1 at --fail-on score >= 40: FAIL/);
   const row = renderCsv(report([flagged])).split('\r\n')[1] ?? '';
   assert.ok(row.endsWith(',60,"published 3 h ago +20; new install script: postinstall ""node setup.js"" +40"'), row);
+});
+
+it('prints names and reasons from outside without escapes or bidi characters', () => {
+  const evil = finding({
+    name: 'evil\u001b]8;;https://x\u0007pkg\u202E',
+    reasons: [{ text: 'summary\u001b[2J', points: 3 }],
+  });
+  const text = renderTable(report([evil]));
+  assert.ok(!/[\u0000-\u0009\u000b-\u001f\u202e]/.test(text), JSON.stringify(text));
+  // What was hidden shows up as a gap.
+  assert.match(text, /evil \]8;;https:\/\/x pkg @1\.0\.0/);
+  const csv = renderCsv(report([evil]));
+  assert.ok(!/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u202e]/.test(csv), JSON.stringify(csv));
 });

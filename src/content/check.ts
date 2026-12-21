@@ -96,8 +96,10 @@ export async function checkContents(targets: readonly ContentTarget[], opts: Con
         skipped.push(`${id} (${clean((err as Error).message.replace(/^\S+: /, ''), 80)})`);
         return;
       }
-      if (err instanceof ServiceError && err.status !== undefined && err.status < 500) {
-        skipped.push(`${id} (HTTP ${err.status})`);
+      // Any failed download, a 5xx or a timeout included: this check adds evidence, and a
+      // flaky tarball must not turn the whole scan into an error. The warning names it.
+      if (err instanceof ServiceError) {
+        skipped.push(`${id} (${err.status !== undefined ? `HTTP ${err.status}` : 'download failed'})`);
         return;
       }
       throw err;

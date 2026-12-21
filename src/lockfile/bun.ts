@@ -1,6 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { PackageCollector } from './collect.ts';
+import { PackageCollector, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
 import { isGitSpec, splitNameSpec } from './spec.ts';
 
@@ -17,6 +17,13 @@ const SUPPORTED_VERSIONS = new Set([0, 1, 2, 3]);
  * the nested path first, then one level up, up to the root.
  */
 export function parseBunLockfile(text: string): LockedPackage[] {
+  return readBunLockfile(text).packages;
+}
+
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
+
+/** The packages, every copy of each, and the project's dependency specs (its workspaces), from a bun.lock. */
+export function readBunLockfile(text: string): LockfileData {
   let doc: unknown;
   try {
     doc = JSON.parse(jsoncToJson(text));
@@ -69,6 +76,9 @@ export function parseBunLockfile(text: string): LockedPackage[] {
   const keys = Object.keys(packages);
   const reach = classify({ roots, edges }, keys);
   const out = new PackageCollector();
+  for (const ws of Object.values(workspaces)) {
+    if (isObj(ws)) for (const field of DEP_FIELDS) out.specsOf(ws[field]);
+  }
   for (const key of keys) {
     const tuple = packages[key];
     if (!Array.isArray(tuple) || typeof tuple[0] !== 'string') {
@@ -93,7 +103,7 @@ export function parseBunLockfile(text: string): LockedPackage[] {
       ...(integrity && { integrity }),
     });
   }
-  return out.list();
+  return out.data();
 }
 
 /** The kind of a resolved spec; undefined for workspace and root entries (local code). */

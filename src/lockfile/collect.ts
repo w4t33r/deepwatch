@@ -11,6 +11,22 @@ export interface Entry {
   dev: boolean;
   optional: boolean;
   hasInstallScript?: boolean;
+  /** Shipped inside its parent's tarball (npm `inBundle`): no URL or integrity of its own. */
+  bundled?: boolean;
+}
+
+/** What a parser reads from a lockfile. */
+export interface LockfileData {
+  /** Unique name@version packages, copies merged. */
+  packages: LockedPackage[];
+  /** Every copy as the lockfile lists it: a tampered copy hides behind a clean one when merged. */
+  entries: Entry[];
+  /**
+   * Dependency specs of the project itself (root and workspaces: `^1.2.0`, `npm:ms@2.0.0`, a
+   * URL, ...). Specs of dependencies of dependencies are left out: only the lockfile records
+   * them, so whoever edits the lockfile could add one.
+   */
+  specs: Set<string>;
 }
 
 /**
@@ -20,8 +36,11 @@ export interface Entry {
  */
 export class PackageCollector {
   readonly #byId = new Map<string, LockedPackage>();
+  readonly #entries: Entry[] = [];
+  readonly #specs = new Set<string>();
 
   add(e: Entry): void {
+    this.#entries.push(e);
     const id = `${e.name}@${e.version}`;
     const seen = this.#byId.get(id);
     if (seen) {
@@ -47,10 +66,25 @@ export class PackageCollector {
     this.#byId.set(id, pkg);
   }
 
+  /** Record a dependency spec as written in a package.json; anything but a string is ignored. */
+  spec(spec: unknown): void {
+    if (typeof spec === 'string' && spec !== '') this.#specs.add(spec);
+  }
+
+  /** Record every value of a `{ name: spec }` dependency map. */
+  specsOf(deps: unknown): void {
+    if (typeof deps !== 'object' || deps === null || Array.isArray(deps)) return;
+    for (const spec of Object.values(deps)) this.spec(spec);
+  }
+
   list(): LockedPackage[] {
     return [...this.#byId.values()].sort(
       (a, b) => compare(a.name, b.name) || compare(a.version, b.version),
     );
+  }
+
+  data(): LockfileData {
+    return { packages: this.list(), entries: [...this.#entries], specs: new Set(this.#specs) };
   }
 }
 

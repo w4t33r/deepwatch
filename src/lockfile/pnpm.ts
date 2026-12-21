@@ -1,6 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { PackageCollector } from './collect.ts';
+import { PackageCollector, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
 import { splitNameSpec } from './spec.ts';
 import { parseYamlDocuments, type YamlValue } from './yaml.ts';
@@ -21,6 +21,11 @@ type Obj = { [key: string]: YamlValue };
  * project's. Both are scanned: CI downloads and runs the env packages first of all.
  */
 export function parsePnpmLockfile(text: string): LockedPackage[] {
+  return readPnpmLockfile(text).packages;
+}
+
+/** The packages, every copy of each, and the project's dependency specs, from a pnpm lockfile. */
+export function readPnpmLockfile(text: string): LockfileData {
   const docs = parseYamlDocuments(text, 'pnpm-lock.yaml');
   if (docs.length === 0) throw new InputError('pnpm-lock.yaml is empty');
   const out = new PackageCollector();
@@ -35,8 +40,41 @@ export function parsePnpmLockfile(text: string): LockedPackage[] {
         `pnpm-lock.yaml: lockfileVersion "${version}" is not supported (need 6.x or 9.x; regenerate it with pnpm 8 or newer)`,
       );
     }
+    collectSpecs(doc, out);
   }
-  return out.list();
+  return out.data();
+}
+
+const IMPORTER_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'configDependencies',
+  'packageManagerDependencies',
+] as const;
+
+/**
+ * The project's dependency specs: each importer's `{ specifier, version }` (v6 keeps a
+ * single project's at the top level). A frozen install checks them against package.json;
+ * the dependency maps of `snapshots` and `packages` nothing checks, so they are not read.
+ */
+function collectSpecs(doc: Obj, out: PackageCollector): void {
+  const importers = isObj(doc['importers']) ? Object.values(doc['importers']) : [];
+  for (const importer of [doc, ...importers]) {
+    if (!isObj(importer)) continue;
+    for (const field of IMPORTER_FIELDS) {
+      const deps = importer[field];
+      if (!isObj(deps)) continue;
+      for (const dep of Object.values(deps)) {
+        if (isObj(dep)) {
+          out.spec(dep['specifier']);
+          out.spec(dep['version']);
+        } else {
+          out.spec(dep);
+        }
+      }
+    }
+  }
 }
 
 function parseV9(doc: Obj, out: PackageCollector): void {

@@ -7,6 +7,27 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Added
+
+- Lockfile checks, on every copy of every package and offline: a `resolved` URL that
+  names another package or version, a registry-shaped URL on a host that is not a
+  configured registry, or a plain URL the project did not ask for (+60 each); plain
+  http (+30); a missing integrity hash in a lockfile that records them (+20).
+- `--registry <url>`, repeatable. The `registry` and `@scope:registry` settings of the
+  `.npmrc` next to the lockfile and of `$npm_config_userconfig`, and
+  `$npm_config_registry`, are read too.
+- Each signal in the JSON report has a stable `code`, and the summary counts
+  `lockfileIssues`.
+
+### Changed
+
+- A tampered lockfile entry now fails `--fail-on suspect`. Before, a package resolved to
+  another URL passed with a "not checked" warning, or was checked as if it were the
+  package it claimed to be.
+- A URL with a lockfile problem is not requested by the registry check.
+- Text from the lockfile, the registry and advisories is printed without control,
+  zero-width or bidi characters: in the table, the CSV, warnings and errors.
+
 ### Fixed
 
 - Package metadata links to the renamed repository, w4t33r/deepwatch-cli.

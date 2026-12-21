@@ -1,5 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
+import { PackageCollector, type LockfileData } from './collect.ts';
 
 /** The fields of a `packages` entry that deepwatch reads. */
 interface NpmLockEntry {
@@ -12,9 +13,12 @@ interface NpmLockEntry {
   optional?: unknown;
   devOptional?: unknown;
   hasInstallScript?: unknown;
+  inBundle?: unknown;
 }
 
 const NODE_MODULES = 'node_modules/';
+/** Fields of a `packages` entry that hold `{ name: spec }` maps from its package.json. */
+const DEP_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 
 /**
  * Parse an npm `package-lock.json` (lockfileVersion 2 or 3) into unique name@version entries.
@@ -24,6 +28,11 @@ const NODE_MODULES = 'node_modules/';
  * dependencies from the registry.
  */
 export function parseNpmLockfile(text: string): LockedPackage[] {
+  return readNpmLockfile(text).packages;
+}
+
+/** The packages, every copy of each, and the project's dependency specs, from an npm lockfile. */
+export function readNpmLockfile(text: string): LockfileData {
   let lock: unknown;
   try {
     lock = JSON.parse(text);
@@ -45,14 +54,20 @@ export function parseNpmLockfile(text: string): LockedPackage[] {
     throw new InputError('package-lock.json: missing "packages" object');
   }
 
-  const byId = new Map<string, LockedPackage>();
+  const out = new PackageCollector();
   for (const [path, raw] of Object.entries(packages)) {
     if (!isObject(raw)) {
       throw new InputError(`package-lock.json: entry "${path}" is not an object`);
     }
     const entry = raw as NpmLockEntry;
     const installedAs = nameFromPath(path);
-    if (installedAs === undefined || entry.link === true) continue;
+    if (installedAs === undefined) {
+      // The root and workspace folders: the project's own package.json files. npm ci checks
+      // them against package.json; the specs of dependencies below them it cannot check.
+      for (const field of DEP_FIELDS) out.specsOf(raw[field]);
+      continue;
+    }
+    if (entry.link === true) continue;
 
     const name = typeof entry.name === 'string' ? entry.name : installedAs;
     if (typeof entry.version !== 'string' || entry.version === '') {
@@ -60,35 +75,20 @@ export function parseNpmLockfile(text: string): LockedPackage[] {
     }
     const resolved = typeof entry.resolved === 'string' ? entry.resolved : undefined;
     const integrity = typeof entry.integrity === 'string' ? entry.integrity : undefined;
-    const dev = entry.dev === true;
-    const optional = entry.optional === true || entry.devOptional === true;
-
-    const id = `${name}@${entry.version}`;
-    const seen = byId.get(id);
-    if (seen) {
-      seen.paths.push(path);
-      seen.dev &&= dev;
-      seen.optional &&= optional;
-      seen.hasInstallScript ||= entry.hasInstallScript === true;
-      continue;
-    }
-    const pkg: LockedPackage = {
+    out.add({
       name,
       version: entry.version,
       source: sourceOf(name, entry.version, resolved),
-      paths: [path],
-      dev,
-      optional,
+      path,
+      dev: entry.dev === true,
+      optional: entry.optional === true || entry.devOptional === true,
       hasInstallScript: entry.hasInstallScript === true,
-    };
-    if (resolved !== undefined) pkg.resolved = resolved;
-    if (integrity !== undefined) pkg.integrity = integrity;
-    byId.set(id, pkg);
+      ...(resolved !== undefined && { resolved }),
+      ...(integrity !== undefined && { integrity }),
+      ...(entry.inBundle === true && { bundled: true }),
+    });
   }
-
-  return [...byId.values()].sort(
-    (a, b) => compare(a.name, b.name) || compare(a.version, b.version),
-  );
+  return out.data();
 }
 
 /** `node_modules/a/node_modules/@s/b` -> `@s/b`; undefined for the root and workspace folders. */
@@ -121,8 +121,4 @@ function sourceOf(name: string, version: string, resolved: string | undefined): 
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function compare(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
 }

@@ -5,9 +5,11 @@ import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestSpecs, type Env } from './lockfile/tamper.ts';
 import { checkRegistry } from './registry/registry.ts';
-import { hijackSignals, type Signal } from './registry/signals.ts';
+import { hijackSignals } from './registry/signals.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
+import type { Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
 export interface ScanOptions {
@@ -19,6 +21,10 @@ export interface ScanOptions {
   osvUrl?: string;
   /** A release younger than this counts as fresh. Default 72. */
   cooldownHours?: number;
+  /** More registries that lockfile URLs may point to (`--registry`), besides npmjs and .npmrc. */
+  registries?: string[];
+  /** For `npm_config_registry` and `npm_config_userconfig`. Default: process.env. */
+  env?: Env;
   kevUrls?: string[];
   epssBaseUrl?: string;
   http?: HttpOptions;
@@ -44,6 +50,8 @@ export interface Report {
     vulnerable: number;
     /** Packages with at least one registry hijack signal. */
     flagged: number;
+    /** Packages with a lockfile problem: a URL that is not what it should be, no integrity, ... */
+    lockfileIssues: number;
     failing: number;
   };
   /** Data freshness; absent when no advisory had a CVE to look up. */
@@ -62,6 +70,20 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const pkgs = parsed.packages;
   const warnings: string[] = [...parsed.warnings];
 
+  const config = await allowedRegistries(opts.lockfile, opts.registries ?? [], opts.env ?? process.env);
+  warnings.push(...config.warnings);
+  const specs = new Set([...parsed.specs, ...(await manifestSpecs(opts.lockfile, warnings))]);
+  const signals = lockfileSignals(parsed.entries, specs, config.registries);
+  if ([...signals.values()].flat().some((s) => s.code === 'lockfile-foreign-host')) {
+    warnings.push(
+      'some lockfile URLs point to registries deepwatch was not told about; if you use one, ' +
+        'pass --registry <url> or set registry in the .npmrc next to the lockfile',
+    );
+  }
+  // A URL that is not what it should be is not fetched, not even for a HEAD request.
+  const untrusted = new Set([...signals].filter(([, list]) => list.some(isUrlSignal)).map(([id]) => id));
+  const trusted = (p: { name: string; version: string }) => !untrusted.has(`${p.name}@${p.version}`);
+
   const registry = pkgs.filter((p) => p.source === 'registry');
   const other = pkgs.filter((p) => p.source !== 'registry');
   if (other.length > 0) {
@@ -73,7 +95,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
   const [osv, facts] = await Promise.all([
     queryOsv(registry, osvOptions),
-    checkRegistry(registry, {
+    checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
       now: now(),
       cooldownHours,
@@ -81,10 +103,9 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     }),
   ]);
   warnings.push(...facts.warnings);
-  const signals = new Map<string, Signal[]>();
   for (const [id, f] of facts.facts) {
-    const found = hijackSignals(f, now(), cooldownHours);
-    if (found.length > 0) signals.set(id, found);
+    const found: Signal[] = hijackSignals(f, now(), cooldownHours);
+    if (found.length > 0) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   }
 
   const cves = new Set([...osv.advisories.values()].flatMap((a) => a.cves));
@@ -101,7 +122,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     warnings.push(...intel.warnings);
   }
 
-  const findings = buildFindings(registry, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
+  // Every package: a tampered entry may not look like a registry package at all.
+  const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
   const failing = findings.filter((f) => f.failing).length;
   const report: Report = {
     tool: 'deepwatch',
@@ -115,7 +137,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       checked: registry.length,
       notChecked: other.length,
       vulnerable: findings.filter((f) => f.advisories.length > 0).length,
-      flagged: findings.filter((f) => f.signals.length > 0).length,
+      flagged: findings.filter((f) => f.signals.some((s) => !s.code.startsWith('lockfile-'))).length,
+      lockfileIssues: findings.filter((f) => f.signals.some((s) => s.code.startsWith('lockfile-'))).length,
       failing,
     },
     warnings,

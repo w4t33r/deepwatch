@@ -2,14 +2,13 @@ import { readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
-import type { LockedPackage } from '../types.ts';
-import { parseBunLockfile } from './bun.ts';
-import { parseNpmLockfile } from './npm.ts';
-import { parsePnpmLockfile } from './pnpm.ts';
-import { parseYarnLockfile } from './yarn.ts';
+import { readBunLockfile } from './bun.ts';
+import type { LockfileData } from './collect.ts';
+import { readNpmLockfile } from './npm.ts';
+import { readPnpmLockfile } from './pnpm.ts';
+import { readYarnLockfile } from './yarn.ts';
 
-export interface ParsedLockfile {
-  packages: LockedPackage[];
+export interface ParsedLockfile extends LockfileData {
   warnings: string[];
 }
 
@@ -22,16 +21,16 @@ export function parseLockfile(path: string, text: string): ParsedLockfile {
   rejectUnreadable(path);
   if (name.endsWith('.yaml') || name.endsWith('.yml')) {
     if (!/^lockfileVersion:/m.test(text)) throw new InputError(`${name} is not a pnpm lockfile`);
-    return { packages: parsePnpmLockfile(text), warnings: [] };
+    return { ...readPnpmLockfile(text), warnings: [] };
   }
   if (name === 'yarn.lock' || (name.endsWith('.lock') && /^(# yarn lockfile v1|__metadata:)/m.test(text))) {
     return {
-      packages: parseYarnLockfile(text),
+      ...readYarnLockfile(text),
       warnings: ['yarn.lock does not record dev dependencies: every package is treated as production'],
     };
   }
-  if (name === 'bun.lock' || name.endsWith('.lock')) return { packages: parseBunLockfile(text), warnings: [] };
-  if (name.endsWith('.json')) return { packages: parseNpmLockfile(text), warnings: [] };
+  if (name === 'bun.lock' || name.endsWith('.lock')) return { ...readBunLockfile(text), warnings: [] };
+  if (name.endsWith('.json')) return { ...readNpmLockfile(text), warnings: [] };
   throw new InputError(
     `unknown lockfile type: ${name} (expected package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml, yarn.lock or bun.lock)`,
   );

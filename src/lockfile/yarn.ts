@@ -1,6 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { PackageCollector } from './collect.ts';
+import { PackageCollector, type LockfileData } from './collect.ts';
 import { isGitSpec, realName, splitNameSpec } from './spec.ts';
 import { parseYaml, type YamlValue } from './yaml.ts';
 
@@ -12,6 +12,14 @@ import { parseYaml, type YamlValue } from './yaml.ts';
  * discount. The caller warns about it.
  */
 export function parseYarnLockfile(text: string): LockedPackage[] {
+  return readYarnLockfile(text).packages;
+}
+
+/**
+ * The packages, every copy of each, and the project's dependency specs, from a yarn.lock.
+ * Yarn 1 records no project specs: those come from package.json.
+ */
+export function readYarnLockfile(text: string): LockfileData {
   return /^__metadata:/m.test(text) ? parseBerry(text) : parseClassic(text);
 }
 
@@ -23,7 +31,7 @@ interface ClassicEntry {
   fields: Map<string, string>;
 }
 
-function parseClassic(text: string): LockedPackage[] {
+function parseClassic(text: string): LockfileData {
   if (!/^# yarn lockfile v1\s*$/m.test(text)) {
     throw new InputError('yarn.lock: neither a Yarn 1 lockfile ("# yarn lockfile v1") nor a Yarn 2+ one');
   }
@@ -47,7 +55,7 @@ function parseClassic(text: string): LockedPackage[] {
       ...(integrity && { integrity }),
     });
   }
-  return out.list();
+  return out.data();
 }
 
 /** Entries are a header line of specs at column 0, then `  field value` lines. */
@@ -100,7 +108,7 @@ function classicSource(spec: string, resolved: string | undefined, name: string,
 
 type Obj = { [key: string]: YamlValue };
 
-function parseBerry(text: string): LockedPackage[] {
+function parseBerry(text: string): LockfileData {
   const doc = parseYaml(text, 'yarn.lock');
   if (!isObj(doc)) throw new InputError('yarn.lock: top level is not a mapping');
   const out = new PackageCollector();
@@ -115,7 +123,11 @@ function parseBerry(text: string): LockedPackage[] {
     const parsed = splitNameSpec(resolution);
     if (!parsed) throw new InputError(`yarn.lock: cannot read resolution "${resolution}"`);
     const source = berrySource(parsed.spec, resolution);
-    if (source === undefined) continue;
+    if (source === undefined) {
+      // A workspace: its dependencies are the project's own specs.
+      out.specsOf(info['dependencies']);
+      continue;
+    }
     out.add({
       name: parsed.name,
       version,
@@ -126,7 +138,7 @@ function parseBerry(text: string): LockedPackage[] {
       ...(source === 'remote' && { resolved: parsed.spec }),
     });
   }
-  return out.list();
+  return out.data();
 }
 
 /**

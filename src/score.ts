@@ -4,7 +4,7 @@ import { InputError } from './errors.ts';
 import type { Intel } from './intel/cache.ts';
 import { enrichCve, type CveIntel } from './intel/enrich.ts';
 import { compareVersions, nearestFix } from './semver.ts';
-import type { LockedPackage } from './types.ts';
+import type { LockedPackage, Signal } from './types.ts';
 
 /** One line of "why": what was seen and how many points it added (negative: removed). */
 export interface Reason {
@@ -37,8 +37,8 @@ export interface Finding {
   score: number;
   /** Reasons of the highest-scoring advisory; empty without advisories. */
   reasons: Reason[];
-  /** Registry hijack signals (new install script, fresh release, ...). */
-  signals: Reason[];
+  /** Lockfile problems and registry hijack signals (new install script, fresh release, ...). */
+  signals: Signal[];
   /** Sum of the signal points, capped at 100. */
   hijackScore: number;
   malicious: boolean;
@@ -177,8 +177,8 @@ export function scoreAdvisory(
 }
 
 /**
- * Score every package that has advisories or hijack signals; highest score first.
- * `signals` maps `name@version` to its registry signals.
+ * Score every package that has advisories or signals; highest score first.
+ * `signals` maps `name@version` to its lockfile and registry signals.
  */
 export function buildFindings(
   pkgs: readonly LockedPackage[],
@@ -186,7 +186,7 @@ export function buildFindings(
   advisories: ReadonlyMap<string, Advisory>,
   intel: Intel | undefined,
   failOn: FailOn,
-  signals: ReadonlyMap<string, readonly Reason[]> = new Map(),
+  signals: ReadonlyMap<string, readonly Signal[]> = new Map(),
 ): Finding[] {
   const findings: Finding[] = [];
   for (const pkg of pkgs) {

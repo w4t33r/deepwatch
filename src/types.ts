@@ -1,3 +1,26 @@
+/** Stable id of a signal, for tools that read the report. */
+export type SignalCode =
+  | 'removed'
+  | 'fresh'
+  | 'new-install-script'
+  | 'provenance-dropped'
+  | 'size-jump'
+  | 'lockfile-url-mismatch'
+  | 'lockfile-foreign-host'
+  | 'lockfile-undeclared-url'
+  | 'lockfile-http'
+  | 'lockfile-no-integrity';
+
+/**
+ * Something about a package that a takeover or a tampered lockfile tends to show,
+ * with the points it adds to the package's hijack score.
+ */
+export interface Signal {
+  code: SignalCode;
+  text: string;
+  points: number;
+}
+
 /** Where a locked package comes from, judged by its `resolved` field. */
 export type PackageSource = 'registry' | 'git' | 'file' | 'remote';
 

@@ -57,13 +57,15 @@ Options for scan:
   --csv <file>         write one row per flagged package as CSV
   --offline            take KEV and EPSS from the cache only (OSV and the
                        registry are still queried)
+  --no-content         do not download the tarballs of suspicious versions to
+                       compare their contents (they are never run either way)
   --cache-dir <dir>    cache folder (KEV, EPSS, registry). Default: .deepwatch-cache
   --no-github          in GitHub Actions, no annotations and no step summary
                        (they are on there; --github turns them on elsewhere)
   --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
 
-Options for inspect: --fail-on, --cooldown, --json, --offline, --cache-dir and
---osv-url as for scan, and:
+Options for inspect: --fail-on, --cooldown, --json, --offline, --no-content,
+--cache-dir and --osv-url as for scan, and:
   --lockfile <file>    also show the package's entries in this lockfile, checked
                        for tampering
   --registry <url>     the registry to ask. Default: https://registry.npmjs.org
@@ -124,6 +126,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
       json: { type: 'string' },
       csv: { type: 'string' },
       offline: { type: 'boolean', default: false },
+      content: { type: 'boolean', default: true },
       'cache-dir': { type: 'string', default: DEFAULT_CACHE },
       'osv-url': { type: 'string' },
     },
@@ -139,6 +142,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     env: deps.env ?? process.env,
     cacheDir: values['cache-dir'],
     offline: values.offline,
+    content: values.content,
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
     ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
@@ -184,6 +188,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
   const { values, positionals } = parseArgs({
     args: [...args],
     allowPositionals: true,
+    allowNegative: true,
     options: {
       'fail-on': { type: 'string', default: 'suspect' },
       cooldown: { type: 'string', default: '72' },
@@ -191,6 +196,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
       lockfile: { type: 'string' },
       json: { type: 'string' },
       offline: { type: 'boolean', default: false },
+      content: { type: 'boolean', default: true },
       'cache-dir': { type: 'string', default: DEFAULT_CACHE },
       'osv-url': { type: 'string' },
     },
@@ -204,6 +210,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     cooldownHours: parseCooldown(values.cooldown),
     cacheDir: values['cache-dir'],
     offline: values.offline,
+    content: values.content,
     env: deps.env ?? process.env,
     ...(values.registry && { registry: values.registry }),
     ...(values.lockfile && { lockfile: values.lockfile }),

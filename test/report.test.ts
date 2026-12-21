@@ -35,6 +35,7 @@ const report = (findings: Finding[]): Report => ({
     vulnerable: findings.filter((f) => f.advisories.length > 0).length,
     flagged: findings.filter((f) => f.signals.length > 0).length,
     lockfileIssues: 0,
+    contentChecked: 0,
     failing: findings.filter((f) => f.failing).length,
   },
   warnings: [],

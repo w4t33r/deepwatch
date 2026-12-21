@@ -290,6 +290,7 @@ describe('deepwatch scan', () => {
       vulnerable: 3,
       flagged: 0,
       lockfileIssues: 0,
+      contentChecked: 0,
       failing: 2,
     });
     assert.equal(report.intel?.epss.pastScoreDate, '2026-11-20');

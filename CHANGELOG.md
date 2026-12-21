@@ -13,6 +13,15 @@ the score, the report format or exit-code policies; a patch version does not.
   or runs inline code that reaches out (+30, new or not); the first release in more
   than a year (+20); two or more other release versions within 24 hours (+15). The
   last two are looked up within the cooldown.
+- A content check of suspicious versions: for a version uploaded in the last 30 days
+  with a hijack signal or an install script, the tarball and the previous version's are
+  downloaded (never run or extracted to disk) and compared. Signals: a tarball that does
+  not match the lockfile integrity (+60), a `package.json` inside that disagrees with
+  the registry metadata (+50), install-time code that newly reads credentials,
+  evaluates decoded code or starts to run commands and use the network (+40), newly
+  obfuscated code (+25), a new executable (+25). At most 20 packages per run.
+  `--no-content` turns it off; `summary.contentChecked` counts the packages read, and
+  `inspect` shows a Contents section.
 
 ### Changed
 

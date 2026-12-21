@@ -29,7 +29,7 @@ const report = (findings: Finding[], over: Partial<Report> = {}): Report => ({
   lockfile: '/repo/app/package-lock.json',
   failOn: 'suspect',
   failed: findings.some((f) => f.failing),
-  summary: { packages: 3, checked: 3, notChecked: 0, vulnerable: 1, flagged: 0, lockfileIssues: 0, failing: 0 },
+  summary: { packages: 3, checked: 3, notChecked: 0, vulnerable: 1, flagged: 0, lockfileIssues: 0, contentChecked: 0, failing: 0 },
   warnings: [],
   findings,
   ...over,

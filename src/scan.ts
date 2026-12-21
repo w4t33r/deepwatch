@@ -1,13 +1,14 @@
 import { readFile } from 'node:fs/promises';
 
 import { queryOsv } from './advisories/osv.ts';
+import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { LineFinder } from './lockfile/locate.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestSpecs } from './lockfile/tamper.ts';
-import { checkRegistry } from './registry/registry.ts';
+import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
 import type { Env, Signal } from './types.ts';
@@ -24,6 +25,8 @@ export interface ScanOptions {
   cooldownHours?: number;
   /** More registries that lockfile URLs may point to (`--registry`), besides npmjs and .npmrc. */
   registries?: string[];
+  /** Read the tarballs of suspicious versions (`--no-content` turns it off). Default true. */
+  content?: boolean;
   /** For `npm_config_registry` and `npm_config_userconfig`. Default: process.env. */
   env?: Env;
   kevUrls?: string[];
@@ -53,6 +56,8 @@ export interface Report {
     flagged: number;
     /** Packages with a lockfile problem: a URL that is not what it should be, no integrity, ... */
     lockfileIssues: number;
+    /** Packages whose tarball contents were read (suspicious versions only). */
+    contentChecked: number;
     failing: number;
   };
   /** Data freshness; absent when no advisory had a CVE to look up. */
@@ -105,9 +110,24 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     }),
   ]);
   warnings.push(...facts.warnings);
+  const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {
     const found: Signal[] = hijackSignals(f, now(), cooldownHours);
     if (found.length > 0) signals.set(id, [...(signals.get(id) ?? []), ...found]);
+    const pkg = registry.find((p) => `${p.name}@${p.version}` === id);
+    if (pkg && wantsContentCheck(f, found)) {
+      targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, points: found.reduce((n, s) => n + s.points, 0) });
+    }
+  }
+
+  let contentChecked = 0;
+  if (opts.content !== false && targets.length > 0) {
+    // The most suspicious first, so a limit leaves out the least.
+    targets.sort((a, b) => b.points - a.points || (a.pkg.name < b.pkg.name ? -1 : 1));
+    const contents = await checkContents(targets, { cacheDir: opts.cacheDir, ...(opts.http && { http: opts.http }) });
+    warnings.push(...contents.warnings);
+    contentChecked = contents.checked.length;
+    for (const [id, found] of contents.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   }
 
   const cves = new Set([...osv.advisories.values()].flatMap((a) => a.cves));
@@ -148,6 +168,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       vulnerable: findings.filter((f) => f.advisories.length > 0).length,
       flagged: findings.filter((f) => f.signals.some((s) => !s.code.startsWith('lockfile-'))).length,
       lockfileIssues: findings.filter((f) => f.signals.some((s) => s.code.startsWith('lockfile-'))).length,
+      contentChecked,
       failing,
     },
     warnings,

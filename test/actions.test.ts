@@ -50,7 +50,7 @@ const report = (findings: Finding[], lockfile = 'package-lock.json'): Report => 
   lockfile,
   failOn: 'suspect',
   failed: findings.some((f) => f.failing),
-  summary: { packages: 1, checked: 1, notChecked: 0, vulnerable: 0, flagged: 0, lockfileIssues: 0, failing: 0 },
+  summary: { packages: 1, checked: 1, notChecked: 0, vulnerable: 0, flagged: 0, lockfileIssues: 0, contentChecked: 0, failing: 0 },
   warnings: [],
   findings,
 });

@@ -4,14 +4,15 @@ osv-scanner tells you what is vulnerable. deepwatch tells you what to fix first,
 which package looks like it was just hijacked.
 
 It is built to run in CI **before** `npm ci` / `pnpm install` / `yarn install` /
-`bun install`: it reads only the lockfile and registry metadata, and never installs
-or runs a dependency.
+`bun install`: it reads the lockfile and registry metadata, and never installs or runs
+a dependency. Only for a version that already looks suspicious does it download the
+tarball, to read what it contains; nothing in it is run or written to disk.
 
 [![npm](https://img.shields.io/npm/v/deepwatch-cli)](https://www.npmjs.com/package/deepwatch-cli)
 
 > Status: early work (0.x). Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
-> CISA KEV, EPSS with a 30-day trend, registry hijack signals, lockfile tampering checks,
-> an explainable score, table/JSON/CSV output and CI exit codes. An allowlist is next.
+> CISA KEV, EPSS with a 30-day trend, registry hijack signals, a content check of
+> suspicious tarballs, lockfile tampering checks, an explainable score, table/JSON/CSV output and CI exit codes. An allowlist is next.
 
 ## Install
 
@@ -109,6 +110,7 @@ with exit code `2` rather than risk a package going unread.
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
+| `--no-content` | do not download suspicious tarballs to compare their contents |
 | `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default `.deepwatch-cache` |
 | `--osv-url <url>` | OSV API base, default `https://api.osv.dev` |
 
@@ -186,6 +188,36 @@ no package of that name at all (a private package), that is a warning too, and o
 a missing version of a package npmjs knows counts as removed. Only the fields
 above are kept: dependency names, the provenance repository and workflow, and whether
 the publisher is new, but never maintainer or publisher names and e-mails.
+
+## Package contents
+
+Metadata shows a takeover only when it changes something visible: a new install
+script, a new publisher. Malware added to an install script the package already had
+changes none of that. So for each version that a scan reads closely, deepwatch also
+downloads its tarball and the previous version's, and compares what they contain. A
+version is read closely when it was uploaded in the last 30 days and has a hijack
+signal or an install script: usually a handful of packages. At most 20 are read per
+run (the rest are named in a warning), and a tarball over 32 MB is skipped.
+
+| Problem | Points |
+| --- | --- |
+| The tarball does not match the lockfile's integrity hash | +60 |
+| The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | +50 |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, or starts to both run commands and use the network | +40 |
+| A new or changed file with javascript-obfuscator names (`_0x1a2b`) | +25 |
+| A new executable (ELF, Mach-O, Windows PE) | +25 |
+
+Code run at install time is the files the install hooks name (`node install.js`,
+`sh setup.sh`, inline `node -e`) and the local files they `require` or `import`. The
+checks compare it with the previous version, so a package that has always downloaded
+its binary at install time (esbuild, sharp) is not flagged, while one that starts
+reading `~/.npmrc` is. A first release is judged on its own: only reading credentials
+and evaluating decoded code count there. Each finding names the file and line.
+
+Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside
+the package, and a gzip bomb or an archive with too many entries is refused with a
+warning. A download that fails is a warning too, never a pass in disguise: the report
+says which packages were not read. `--no-content` turns the check off.
 
 ## Inspect a package
 
@@ -309,6 +341,7 @@ annotations on outside GitHub Actions.
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
 | Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
+| Package contents | the tarballs of suspicious versions and of the version before each | verdicts cached in `content.json` |
 
 KEV and EPSS are kept in `.deepwatch-cache/` (about 8 MB) and re-downloaded after
 24 hours. A download is checked before it replaces the cache; if it fails, the old

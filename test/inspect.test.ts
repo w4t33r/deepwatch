@@ -117,6 +117,15 @@ describe('inspect', () => {
     assert.match(text, /\nlib@1\.0\.1: score 100 at --fail-on suspect: FAIL\n$/);
   });
 
+  it('reads the tarball when a scan would, and says so when it cannot or may not', async () => {
+    const tried = await run('lib@1.0.1', registry(3));
+    assert.deepEqual(tried.contents, { checked: false, note: 'could not be read' });
+    assert.match(tried.warnings.join('\n'), /content check skipped for 1 package\(s\): lib@1\.0\.1 \(HTTP 404\)/);
+    const off = await run('lib@1.0.1', registry(3), { content: false });
+    assert.deepEqual(off.contents, { checked: false, note: 'turned off (--no-content)' });
+    assert.match(renderInspection(off), /\nContents\n  turned off \(--no-content\)\n/);
+  });
+
   it('shows the same facts about an old release, but scores it like a scan: not at all', async () => {
     const result = await run('lib@1.0.1', registry(24 * 60));
     assert.equal(result.registry.firstByPublisher, true);

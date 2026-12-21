@@ -47,6 +47,8 @@ export interface Finding {
   fix?: string;
   /** The version before this one on the registry, when the registry check compared them. */
   previous?: string;
+  /** 1-based line in the lockfile, best effort: the URL a lockfile signal is about, or the entry. */
+  line?: number;
   failing: boolean;
   advisories: ScoredAdvisory[];
 }

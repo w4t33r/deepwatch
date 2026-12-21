@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { appendFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
 import { InputError, ServiceError } from './errors.ts';
@@ -6,8 +6,9 @@ import type { HttpOptions } from './http.ts';
 import { loadIntel } from './intel/cache.ts';
 import { findLockfile } from './lockfile/index.ts';
 import { paint } from './color.ts';
+import { annotations, stepSummary } from './github.ts';
 import { renderCsv, renderTable, summaryLine } from './report.ts';
-import { scan } from './scan.ts';
+import { scan, type Report } from './scan.ts';
 import { parseFailOn } from './score.ts';
 import { clean } from './text.ts';
 import type { Env } from './types.ts';
@@ -53,6 +54,8 @@ Options for scan:
   --offline            take KEV and EPSS from the cache only (OSV and the
                        registry are still queried)
   --cache-dir <dir>    cache folder (KEV, EPSS, registry). Default: .deepwatch-cache
+  --no-github          in GitHub Actions, no annotations and no step summary
+                       (they are on there; --github turns them on elsewhere)
   --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
 
 Exit codes: 0 pass, 1 findings at --fail-on, 2 error (no verdict).
@@ -100,7 +103,9 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
   const { values, positionals } = parseArgs({
     args: [...args],
     allowPositionals: true,
+    allowNegative: true,
     options: {
+      github: { type: 'boolean' },
       'fail-on': { type: 'string', default: 'suspect' },
       cooldown: { type: 'string', default: '72' },
       registry: { type: 'string', multiple: true },
@@ -143,7 +148,27 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     if (values.json) await writeOutput(values.json, json);
   }
   if (values.csv) await writeOutput(values.csv, renderCsv(report));
+  const env = deps.env ?? process.env;
+  if (values.github ?? env['GITHUB_ACTIONS'] === 'true') await reportToGithub(report, io, env);
   return report.failed ? EXIT.fail : EXIT.pass;
+}
+
+/**
+ * Annotations go to stderr (the runner reads workflow commands from both streams, and
+ * stdout may hold the JSON report); the summary is appended to $GITHUB_STEP_SUMMARY. A
+ * summary that cannot be written is a warning: it changes neither verdict nor exit code.
+ */
+async function reportToGithub(report: Report, io: Io, env: Env): Promise<void> {
+  const cwd = process.cwd();
+  const { lines, leftOut } = annotations(report, env['GITHUB_WORKSPACE'] ?? cwd, cwd);
+  for (const line of lines) io.stderr(`${line}\n`);
+  const file = env['GITHUB_STEP_SUMMARY'];
+  if (!file) return;
+  try {
+    await appendFile(file, stepSummary(report, leftOut));
+  } catch (err) {
+    io.stderr(`warning: cannot write the GitHub step summary: ${clean((err as Error).message)}\n`);
+  }
 }
 
 async function runUpdate(args: readonly string[], io: Io, deps: Deps): Promise<number> {

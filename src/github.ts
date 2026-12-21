@@ -1,0 +1,168 @@
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+
+import { ACTION_LABELS, actionFor, planActions, type Action } from './actions.ts';
+import { summaryLine } from './report.ts';
+import type { Report } from './scan.ts';
+import type { Finding, Reason } from './score.ts';
+import { clean } from './text.ts';
+
+/**
+ * GitHub Actions output: annotations (workflow commands) that put findings on the
+ * lockfile's lines in a pull request, and a Markdown step summary. Text from outside is
+ * escaped for both: a newline in an annotation would start a workflow command of its
+ * own, and Markdown in a summary could add links, images or HTML.
+ */
+
+/** GitHub shows at most 10 error and 10 warning annotations of a step. */
+export const ANNOTATION_LIMIT = 10;
+/** Rows in the summary's findings table; the rest are counted. */
+const TABLE_LIMIT = 50;
+
+export interface Annotations {
+  /** Workflow command lines, `::error ...` and `::warning ...`. */
+  lines: string[];
+  /** Findings that did not fit within ANNOTATION_LIMIT. */
+  leftOut: number;
+}
+
+/**
+ * One annotation per finding, on its lockfile line when known: `::error` for those that
+ * meet --fail-on, `::warning` for the rest, highest score first. `workspace` is the
+ * repository root (GITHUB_WORKSPACE), which annotation paths are relative to; a lockfile
+ * outside it gets annotations without a file.
+ */
+export function annotations(report: Report, workspace: string, cwd: string): Annotations {
+  const rel = relative(workspace, resolve(cwd, report.lockfile));
+  const file = rel === '' || rel.startsWith('..') || isAbsolute(rel) ? undefined : rel.split(sep).join('/');
+  const errors = report.findings.filter((f) => f.failing);
+  const warnings = report.findings.filter((f) => !f.failing);
+  const lines = [
+    ...errors.slice(0, ANNOTATION_LIMIT).map((f) => errorAnnotation(f, report.lockfile, file)),
+    ...warnings.slice(0, ANNOTATION_LIMIT).map((f) => warningAnnotation(f, file)),
+  ];
+  return { lines, leftOut: report.findings.length - lines.length };
+}
+
+function errorAnnotation(f: Finding, lockfile: string, file: string | undefined): string {
+  const a = actionFor(f, lockfile);
+  const message = [...a.why, 'What to do:', ...a.steps.map((s, i) => `${i + 1}. ${s}`)].join('\n');
+  return command('error', { file, line: f.line, title: `deepwatch: ${ACTION_LABELS[a.kind]} ${a.pkg}` }, message);
+}
+
+function warningAnnotation(f: Finding, file: string | undefined): string {
+  const why = [...f.signals, ...f.reasons].map((r) => clean(reason(r)));
+  const fix = f.fix ? [`Fix: upgrade to ${clean(f.fix, 40)}.`] : [];
+  const pkg = clean(`${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`, 80);
+  const title = `deepwatch: score ${f.score} ${pkg}`;
+  return command('warning', { file, line: f.line, title }, [...why, ...fix].join('\n'));
+}
+
+/** A workflow command with its properties and message escaped the way the runner reads them. */
+export function command(
+  kind: 'error' | 'warning',
+  props: { file?: string | undefined; line?: number | undefined; title: string },
+  message: string,
+): string {
+  const parts = [
+    ...(props.file !== undefined ? [`file=${escapeProperty(props.file)}`] : []),
+    ...(props.file !== undefined && props.line !== undefined ? [`line=${props.line}`] : []),
+    `title=${escapeProperty(props.title)}`,
+  ];
+  return `::${kind} ${parts.join(',')}::${escapeData(message)}`;
+}
+
+/** `%`, CR and LF: with them escaped, a message cannot end its command line. */
+export function escapeData(text: string): string {
+  return text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+}
+
+/** A property value also may not contain `:` or `,`, which end it. */
+export function escapeProperty(text: string): string {
+  return escapeData(text).replaceAll(':', '%3A').replaceAll(',', '%2C');
+}
+
+/**
+ * The step summary: the verdict, what to do about each failing package, the findings
+ * and the warnings. `leftOut` is the number of findings without an annotation.
+ */
+export function stepSummary(report: Report, leftOut = 0): string {
+  const out = [
+    `## deepwatch: ${report.failed ? 'FAIL' : 'PASS'}`,
+    '',
+    `${code(report.lockfile)}: ${md(summaryLine(report))}`,
+  ];
+  const actions = planActions(report);
+  if (actions.length > 0) out.push('', '### Action required', ...actions.flatMap(actionMarkdown));
+  if (report.findings.length > 0) {
+    out.push(
+      '',
+      '### Findings',
+      '',
+      '| | Score | Package | Fix | Advisories | Why |',
+      '| --- | ---: | --- | --- | ---: | --- |',
+      ...report.findings.slice(0, TABLE_LIMIT).map((f) =>
+        [
+          f.failing ? '**!**' : '',
+          String(f.score),
+          `${code(`${f.name}@${f.version}`, true)}${f.dev ? ' (dev)' : ''}`,
+          f.fix ? code(f.fix, true) : f.malicious ? 'remove' : '-',
+          String(f.advisories.length),
+          md([...f.signals, ...f.reasons].map(reason).join('; ')),
+        ].join(' | '),
+      ).map((row) => `| ${row} |`),
+    );
+    const more = report.findings.length - TABLE_LIMIT;
+    if (more > 0) out.push('', `_and ${more} more finding(s): see the JSON report_`);
+  }
+  if (report.warnings.length > 0) {
+    out.push('', '### Warnings', '', ...report.warnings.map((w) => `- ${md(w)}`));
+  }
+  const notes = [
+    `deepwatch ${md(report.version)}`,
+    ...(leftOut > 0 ? [`${leftOut} finding(s) without an annotation: GitHub shows ${ANNOTATION_LIMIT} of each kind`] : []),
+  ];
+  out.push('', `_${notes.join('. ')}_`, '');
+  return out.join('\n');
+}
+
+function actionMarkdown(a: Action): string[] {
+  return [
+    '',
+    `**${ACTION_LABELS[a.kind]}** ${code(a.pkg)} at ${code(a.at)}`,
+    '',
+    ...a.why.map((w) => `- ${md(w)}`),
+    '',
+    ...a.steps.map((s, i) => `${i + 1}. ${step(s)}`),
+  ];
+}
+
+/** A step, with a trailing shell command shown as code. */
+function step(text: string): string {
+  const m = /^(.*?: )((?:git|npm) .+)$/.exec(text);
+  return m ? `${md(m[1] as string)} ${code(m[2] as string)}` : md(text);
+}
+
+function reason(r: Reason): string {
+  return r.points === 0 ? r.text : `${r.text} ${r.points > 0 ? '+' : ''}${r.points}`;
+}
+
+/**
+ * Text from outside as Markdown prose: characters that would make a link or an image
+ * (`[`), HTML (`<`), an entity (`&`), emphasis, a code span or a table cell are
+ * backslash-escaped, so the text shows as it is.
+ */
+export function md(text: string): string {
+  return clean(text).replace(/[\\`*_[\]<>|~&]/g, '\\$&');
+}
+
+/**
+ * Text from outside as a code span, which shows its content literally: the fence is
+ * longer than any run of backticks inside. In a table cell `|` must be escaped too.
+ */
+export function code(text: string, inTable = false): string {
+  const body = inTable ? clean(text).replaceAll('|', '\\|') : clean(text);
+  const longest = Math.max(0, ...[...body.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = '`'.repeat(longest + 1);
+  const pad = body.startsWith('`') || body.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${body}${pad}${fence}`;
+}

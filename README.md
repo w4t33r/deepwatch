@@ -103,6 +103,7 @@ with exit code `2` rather than risk a package going unread.
 | --- | --- |
 | `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or a score `1`-`100` |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
+| `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
 | `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
@@ -243,6 +244,20 @@ In GitHub Actions:
 
 With `--offline` a scan never waits on cisa.gov or the EPSS host; a missing cache
 fails the step with exit code `2` instead of passing it unchecked.
+
+In GitHub Actions (`GITHUB_ACTIONS=true`) deepwatch also reports where a pull request
+shows it:
+
+- an annotation per finding, on its line of the lockfile (for a tampered entry, the
+  line with the URL): an error with what to do for each one that meets `--fail-on`, a
+  warning for the rest, at most 10 of each (GitHub's limit for a step);
+- a step summary (`$GITHUB_STEP_SUMMARY`): the verdict, `ACTION REQUIRED`, the findings
+  and the warnings.
+
+Annotations go to stderr, so `--json -` stays valid JSON. Text from the lockfile, the
+registry and advisories is escaped: it cannot start a workflow command or put links,
+images or HTML in the summary. `--no-github` turns both off; `--github` turns the
+annotations on outside GitHub Actions.
 
 ## Data sources and cache
 

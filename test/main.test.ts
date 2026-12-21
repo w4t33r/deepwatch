@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
@@ -67,7 +67,7 @@ after(async () => {
   for (const d of dirs) await rm(d, { recursive: true, force: true });
 });
 
-async function run(args: string[], net = network()) {
+async function run(args: string[], net = network(), env: Record<string, string> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const deps: Deps = {
@@ -76,7 +76,8 @@ async function run(args: string[], net = network()) {
     epssBaseUrl: EPSS,
     now: () => new Date('2026-12-20T13:00:00Z'),
     // No npm_config_userconfig: the developer's ~/.npmrc must not change the result.
-    env: {},
+    // No GITHUB_ACTIONS either, even when the tests run in GitHub Actions.
+    env,
   };
   const withDefaults = args[0] === 'scan' || args[0] === 'update'
     ? [...args, '--cache-dir', join(await tempDir(), 'cache'), ...(args[0] === 'scan' ? ['--osv-url', OSV] : [])]
@@ -228,6 +229,46 @@ describe('deepwatch scan', () => {
       const after = await run(['scan', lock, '--registry', 'https://npm.internal.example'], network(internal));
       assert.equal(after.code, 0);
       assert.match(after.stdout, /0 at --fail-on suspect: PASS/);
+    });
+
+    describe('in GitHub Actions', () => {
+      const actions = (dir: string) => ({
+        GITHUB_ACTIONS: 'true',
+        GITHUB_WORKSPACE: dir,
+        GITHUB_STEP_SUMMARY: join(dir, 'summary.md'),
+      });
+
+      it('annotates the lockfile line on stderr and appends a step summary', async () => {
+        const lock = await tampered(`${NPM}/@evil/left-pad/-/left-pad-1.3.0.tgz`);
+        const env = actions(dirname(lock));
+        const first = await run(['scan', lock], network(), env);
+        assert.equal(first.code, 1);
+        assert.match(first.stderr, /^::error file=package-lock\.json,line=1,title=deepwatch%3A LOCKFILE left-pad@1\.3\.0::/m);
+        assert.doesNotMatch(first.stdout, /^::/m, 'stdout keeps the table');
+        const json = await run(['scan', lock, '--json', '-'], network(), env);
+        assert.equal((JSON.parse(json.stdout) as Report).findings[0]?.line, 1, 'stdout keeps the JSON valid');
+        const summary = await readFile(env.GITHUB_STEP_SUMMARY, 'utf8');
+        assert.equal(summary.match(/^## deepwatch: FAIL$/gm)?.length, 2, 'appended, not overwritten');
+        assert.match(summary, /\*\*LOCKFILE\*\* `left-pad@1\.3\.0`/);
+      });
+
+      it('stays quiet with --no-github, and annotates with --github outside Actions', async () => {
+        const lock = await tampered(`${NPM}/@evil/left-pad/-/left-pad-1.3.0.tgz`);
+        const env = actions(dirname(lock));
+        const off = await run(['scan', lock, '--no-github'], network(), env);
+        assert.doesNotMatch(off.stderr, /^::/m);
+        await assert.rejects(readFile(env.GITHUB_STEP_SUMMARY, 'utf8'), { code: 'ENOENT' });
+        const on = await run(['scan', lock, '--github']);
+        assert.match(on.stderr, /^::error /m);
+      });
+
+      it('warns when the summary cannot be written, and keeps the verdict', async () => {
+        const lock = await tampered(`${NPM}/@evil/left-pad/-/left-pad-1.3.0.tgz`);
+        const env = { ...actions(dirname(lock)), GITHUB_STEP_SUMMARY: dirname(lock) };
+        const { code, stderr } = await run(['scan', lock], network(), env);
+        assert.equal(code, 1);
+        assert.match(stderr, /warning: cannot write the GitHub step summary: /);
+      });
     });
 
     it('rejects a --registry that is not a URL', async () => {

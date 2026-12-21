@@ -24,6 +24,10 @@ the score, the report format or exit-code policies; a patch version does not.
   Findings record the `previous` version, and lockfile URL signals their `url`.
 - Colors in a terminal: failing rows, the action block and the verdict. `NO_COLOR` and
   `FORCE_COLOR` are honored.
+- In GitHub Actions: an annotation per finding on its lockfile line (errors with what
+  to do for failing ones, warnings for the rest, at most 10 of each), and a Markdown
+  step summary. `--no-github` turns them off, `--github` turns annotations on
+  elsewhere. Findings record their lockfile `line`.
 - Hijack signals: a new dependency in a patch or minor release (+25), the first release
   by an npm account that published no earlier version (+25, within the cooldown; a
   trusted publisher does not count), provenance from another repository or workflow

@@ -35,7 +35,7 @@ const SUMMARY_MAX = 80;
 export function planActions(report: Report): Action[] {
   return report.findings
     .filter((f) => f.failing)
-    .map((f) => action(f, report.lockfile))
+    .map((f) => actionFor(f, report.lockfile))
     .sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
 
@@ -55,7 +55,8 @@ export function actionKind(f: Finding): ActionKind {
   return 'advisory';
 }
 
-function action(f: Finding, lockfile: string): Action {
+/** What to do about one finding (as if it failed), for a report on `lockfile`. */
+export function actionFor(f: Finding, lockfile: string): Action {
   const kind = actionKind(f);
   const id = `${f.name}@${f.version}`;
   const base = {

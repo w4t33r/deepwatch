@@ -19,7 +19,7 @@ tarball, to read what it contains; nothing in it is run or written to disk.
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch-cli@0.2.0 scan          # run once, without installing
+npx deepwatch-cli@0.3.0 scan          # run once, without installing
 npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
@@ -27,7 +27,7 @@ The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too
 to an existing package); it installs the command `deepwatch` (and the alias
 `deepwatch-cli`, so `npx deepwatch-cli` works).
 
-Pin the exact version in CI (`deepwatch-cli@0.2.0`, not `@latest`): a scanner
+Pin the exact version in CI (`deepwatch-cli@0.3.0`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -343,8 +343,8 @@ to the private registry in `.npmrc` closes that gap. These findings alone do not
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
 
 ```sh
-npx deepwatch-cli@0.2.0 update                       # once a day, or when the cache is empty
-npx deepwatch-cli@0.2.0 scan --offline --json report.json   # finds the lockfile
+npx deepwatch-cli@0.3.0 update                       # once a day, or when the cache is empty
+npx deepwatch-cli@0.3.0 scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
 ```
 
@@ -360,7 +360,7 @@ In GitHub Actions:
     path: .deepwatch-cache
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx deepwatch-cli@0.2.0 scan --json report.json
+- run: npx deepwatch-cli@0.3.0 scan --json report.json
 - run: npm ci
 ```
 

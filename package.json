@@ -1,6 +1,6 @@
 {
   "name": "deepwatch-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Check npm, pnpm, Yarn and Bun lockfiles before install: what to fix first, and which package looks freshly hijacked",
   "keywords": [
     "security",

@@ -203,7 +203,7 @@ describe('scan with the typosquat check', () => {
     });
     assert.deepEqual(
       report.findings.map((f) => `${f.name}: ${f.signals.map((s) => `${s.code} ${s.text} +${s.points}`).join('; ')}`),
-      ['crossenv: typosquat name looks like the popular cross-env (only separators differ) +30'],
+      ['crossenv: typosquat name looks like the popular cross-env (only separators differ) +25'],
     );
   });
 });

@@ -303,16 +303,18 @@ packages depend on, from [npm-high-impact](https://github.com/wooorm/npm-high-im
 
 | Looks like a popular package because | Points |
 | --- | --- |
-| Only separators differ (`crossenv`, `babelcli`) | +30 |
-| A popular name with `js` or `node` around it (`nodemailer-js`, `node-lodash`) | +30 |
-| Letters that look alike (`rnocha`, `1odash`) | +30 |
-| One letter off, for names of 6 letters or more (`mongose`, `expres`); a trailing `s` or digit added is not counted | +30 |
+| Only separators differ (`crossenv`, `babelcli`) | +25 |
+| A popular name with `js` or `node` around it (`nodemailer-js`, `node-lodash`) | +25 |
+| Letters that look alike (`rnocha`, `1odash`) | +25 |
+| One letter off, for names of 6 letters or more (`mongose`, `expres`); a trailing `s` or digit added is not counted | +25 |
 
 Measured on the 15,000 high-impact packages outside the list (all legitimate), 0.62%
 are flagged; of 38 known typosquats (the 2017 crossenv campaign and others), 27 are
 caught, and most of the rest imitate names that are not npm packages (ffmpeg, opencv).
-A typosquat alone does not fail `--fail-on suspect`; with a fresh release or an install
-script it does.
+A typosquat does not fail `--fail-on suspect` alone, nor with a fresh release (45): some
+legitimate packages have names close to popular ones (`wouter`, `tslog`), and they must
+not fail on each of their releases. With a new install script, a new publisher or code
+that newly reads credentials, it does.
 
 ## Dependency confusion
 

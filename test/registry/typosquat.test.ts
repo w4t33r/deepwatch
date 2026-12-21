@@ -48,6 +48,16 @@ describe('typosquatOf', () => {
   });
 });
 
+describe('typosquat points', () => {
+  it('stay below what a fresh release lifts to a failing 50', async () => {
+    const { TYPOSQUAT_POINTS } = await import('../../src/registry/typosquat.ts');
+    const { SIGNAL_POINTS } = await import('../../src/registry/signals.ts');
+    const { SUSPECT_THRESHOLD } = await import('../../src/score.ts');
+    assert.ok(TYPOSQUAT_POINTS + SIGNAL_POINTS.fresh < SUSPECT_THRESHOLD);
+    assert.ok(TYPOSQUAT_POINTS + SIGNAL_POINTS.newInstallScript >= SUSPECT_THRESHOLD);
+  });
+});
+
 describe('oneEditApart', () => {
   it('counts one insertion, deletion, substitution or neighbour swap', () => {
     assert.equal(oneEditApart('expres', 'express'), true);

@@ -27,7 +27,7 @@ the score, the report format or exit-code policies; a patch version does not.
   another version (+40), or at this very version while its scope is sent to the private
   registry by an `.npmrc` (+40). Unscoped private names nobody owns on npmjs are
   listed in a warning. Mirrored public packages are remembered in `confusion.json`.
-- Typosquatting (+30): the project's own dependency names and newly added ones that
+- Typosquatting (+25): the project's own dependency names and newly added ones that
   differ from a popular package only by separators, by a `js`/`node` affix, by
   look-alike letters or by one letter (6+ letters). Offline, against about 7,900
   popular names from npm-high-impact; 0.62% of legitimate high-impact packages are

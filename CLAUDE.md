@@ -21,7 +21,7 @@ npm run build              # tsc -p tsconfig.build.json: src/ -> dist/
 npm run check-pack         # after build: the npm pack contents match the allowlist in scripts/check-pack.js
 ```
 
-CI (`.github/workflows/ci.yml`) runs, in order: `node src/cli.ts scan package-lock.json` (deepwatch scans its own lockfile before `npm ci`, so a new dev dependency must pass that scan), `npm ci`, `check`, `build`, `check-pack`, `node dist/cli.js --version`.
+CI (`.github/workflows/ci.yml`) runs, in order: a check that `CHANGELOG.md` has a `## [X.Y.Z]` section for the `package.json` version, `node src/cli.ts scan package-lock.json` (deepwatch scans its own lockfile before `npm ci`, so a new dev dependency must pass that scan), `npm ci`, `check`, `build`, `check-pack`, `node dist/cli.js --version`.
 
 ## TypeScript constraints
 
@@ -82,5 +82,5 @@ Always pass `env` (`Deps.env`, `ScanOptions.env`, `InspectOptions.env`), as `tes
 ## Releases and conventions
 
 - Commits follow Conventional Commits (`feat:`, `fix:`, `docs:`, `ci:`, `build:`, `chore:`). Changes reach `main` through pull requests.
-- To release: run `npm version X.Y.Z --no-git-tag-version` and merge it, then push tag `vX.Y.Z` on main. `release.yml` checks that the tag matches `package.json`, then publishes with npm trusted publishing (OIDC, no token).
+- To release: in a pull request, run `npm version X.Y.Z --no-git-tag-version` and turn `[Unreleased]` into `[X.Y.Z] - <date>` in `CHANGELOG.md` (CI fails without that section). Merging it is the release: `release.yml` runs on every push to main, and when the `package.json` version is not on npm it runs the checks, publishes with npm trusted publishing (OIDC, no token), then tags `vX.Y.Z` and creates a GitHub release from the CHANGELOG section. Don't push tags by hand, and keep the workflow's file name: the npm trusted publisher is bound to it.
 - The published package holds only `dist/**/*.js`, `package.json`, `README.md`, `LICENSE` and `CHANGELOG.md`. Shipping any other file means updating the allowlist in `scripts/check-pack.js` and `files` in `package.json`.

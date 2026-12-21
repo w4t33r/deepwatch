@@ -321,16 +321,20 @@ Versions follow [semver](https://semver.org/); changes are listed in
 the report format or the `--fail-on` policies; a patch version does not. The JSON
 report records the `version` that produced it.
 
-To release: add the changes to `CHANGELOG.md`, then
+To release, open a pull request that sets the version and gives the changes their
+section in `CHANGELOG.md` (rename `[Unreleased]` to `[0.3.0] - <date>` and start a new
+empty `[Unreleased]`):
 
 ```sh
-npm version 0.2.0 --no-git-tag-version   # set the version in package.json and the lockfile
-git commit -am "chore: release 0.2.0"     # merge it to main through a pull request
-git tag v0.2.0 && git push origin v0.2.0  # on main: the Release workflow publishes it
+npm version 0.3.0 --no-git-tag-version   # set the version in package.json and the lockfile
+git commit -am "chore: release 0.3.0"     # merge it to main through a pull request
 ```
 
-The Release workflow checks that the tag matches `package.json`, runs the tests,
-builds, and publishes with npm trusted publishing: no npm token is stored anywhere.
+When it is merged, the Release workflow sees a version that is not on npm yet: it runs
+the checks, builds, publishes with npm trusted publishing (no npm token is stored
+anywhere), then tags `v0.3.0` and creates a GitHub release from the CHANGELOG section.
+A push to main that leaves the version alone publishes nothing. CI fails a pull request
+whose version has no CHANGELOG section.
 
 ## Development
 

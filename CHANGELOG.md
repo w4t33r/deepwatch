@@ -22,6 +22,10 @@ the score, the report format or exit-code policies; a patch version does not.
   obfuscated code (+25), a new executable (+25). At most 20 packages per run.
   `--no-content` turns it off; `summary.contentChecked` counts the packages read, and
   `inspect` shows a Contents section.
+- Dependency confusion: a package from a private registry whose name npmjs also has, at
+  another version (+40), or at this very version while its scope is sent to the private
+  registry by an `.npmrc` (+40). Unscoped private names nobody owns on npmjs are
+  listed in a warning. Mirrored public packages are remembered in `confusion.json`.
 
 ### Changed
 

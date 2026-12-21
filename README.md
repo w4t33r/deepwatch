@@ -290,6 +290,27 @@ Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the plain
 check applies to it. git and local packages are not checked. Text from the lockfile, the
 registry and advisories is printed without control, zero-width or bidi characters.
 
+## Dependency confusion
+
+A package from a private registry whose name is free, or taken, on public npmjs is a
+dependency confusion risk: an install that misses the private registry setting (a new
+CI runner, a developer machine, `npm install` without the lockfile) takes the public
+package. For every package the lockfile records on a registry other than npmjs,
+deepwatch asks npmjs:
+
+| Finding | Points |
+| --- | --- |
+| npmjs has a package of the same name but not this version: the text says whether its latest is higher | +40 |
+| The package's scope is sent to a private registry by an `.npmrc`, yet npmjs has this very version | +40 |
+| An unscoped name nobody owns on npmjs | warning: claim it, or move it under a scope you own |
+
+A proxy registry (Artifactory, Verdaccio) that mirrors npmjs serves public packages too:
+when npmjs has the same version, the package is taken as a mirror and remembered in
+`confusion.json`. A proxy that has already served a public package under an unscoped
+internal name looks just like such a mirror, and is not caught; mapping internal scopes
+to the private registry in `.npmrc` closes that gap. These findings alone do not fail
+`--fail-on suspect`: the lockfile still pins the private URL.
+
 ## In CI
 
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:

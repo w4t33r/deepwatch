@@ -164,6 +164,8 @@ export function normalizeBase(url: string): string | undefined {
 export interface RegistryConfig {
   /** Base URLs, DEFAULT_REGISTRIES first. */
   registries: string[];
+  /** Scopes an .npmrc sends to a registry other than npmjs or yarnpkg, e.g. `@corp`. */
+  privateScopes: string[];
   warnings: string[];
 }
 
@@ -181,6 +183,7 @@ export async function allowedRegistries(
 ): Promise<RegistryConfig> {
   const warnings: string[] = [];
   const found = [...DEFAULT_REGISTRIES];
+  const privateScopes = new Set<string>();
   for (const url of extra) {
     const base = normalizeBase(url);
     if (base === undefined) throw new InputError(`--registry must be an http(s) URL, got "${url}"`);
@@ -204,30 +207,38 @@ export async function allowedRegistries(
       }
       continue;
     }
-    const { urls, problems } = npmrcRegistries(text, env);
+    const { urls, problems, scopes } = npmrcRegistries(text, env);
     for (const p of problems) warnings.push(`${file}: ${p}`);
+    for (const { scope, url } of scopes) {
+      const base = normalizeBase(url);
+      if (base !== undefined && !DEFAULT_REGISTRIES.includes(base.replace(/^http:/, 'https:'))) privateScopes.add(scope);
+    }
     for (const url of urls) {
       const base = normalizeBase(url);
       if (base === undefined) warnings.push(`${file}: registry "${clean(url, 80)}" is not an http(s) URL; ignored`);
       else found.push(base);
     }
   }
-  return { registries: [...new Set(found)], warnings };
+  return { registries: [...new Set(found)], privateScopes: [...privateScopes].sort(), warnings };
 }
 
 /**
  * The `registry` and `@scope:registry` values of an .npmrc, with `${VAR}` expanded the
  * way npm does (`${VAR?}` may be unset). Lines it cannot expand are reported, not guessed.
  */
-export function npmrcRegistries(text: string, env: Env): { urls: string[]; problems: string[] } {
+export function npmrcRegistries(
+  text: string,
+  env: Env,
+): { urls: string[]; problems: string[]; scopes: Array<{ scope: string; url: string }> } {
   const urls: string[] = [];
   const problems: string[] = [];
+  const scopes: Array<{ scope: string; url: string }> = [];
   text.split(/\r?\n/).forEach((raw, i) => {
     const line = raw.trim();
     if (line === '' || line.startsWith('#') || line.startsWith(';')) return;
-    const m = /^(?:@[^:=\s]+:)?registry\s*=\s*(.*)$/i.exec(line);
+    const m = /^(?:(@[^:=\s]+):)?registry\s*=\s*(.*)$/i.exec(line);
     if (!m) return;
-    let value = (m[1] as string).trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+    let value = (m[2] as string).trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
     let missing: string | undefined;
     value = value.replace(/\$\{([^${}?]+)(\?)?\}/g, (_, name: string, optional: string | undefined) => {
       const v = env[name];
@@ -235,9 +246,12 @@ export function npmrcRegistries(text: string, env: Env): { urls: string[]; probl
       return v ?? '';
     });
     if (missing !== undefined) problems.push(`line ${i + 1}: registry uses \${${missing}}, which is not set; ignored`);
-    else if (value !== '') urls.push(value);
+    else if (value !== '') {
+      urls.push(value);
+      if (m[1] !== undefined) scopes.push({ scope: (m[1] as string).toLowerCase(), url: value });
+    }
   });
-  return { urls, problems };
+  return { urls, problems, scopes };
 }
 
 /**

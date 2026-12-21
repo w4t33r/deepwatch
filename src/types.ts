@@ -19,6 +19,7 @@ export type SignalCode =
   | 'obfuscated-code'
   | 'new-binary'
   | 'content-integrity-mismatch'
+  | 'public-name-clash'
   | 'lockfile-url-mismatch'
   | 'lockfile-foreign-host'
   | 'lockfile-undeclared-url'

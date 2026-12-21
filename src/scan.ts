@@ -8,6 +8,7 @@ import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { LineFinder } from './lockfile/locate.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestSpecs } from './lockfile/tamper.ts';
+import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
@@ -100,7 +101,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
-  const [osv, facts] = await Promise.all([
+  const [osv, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
@@ -108,8 +109,14 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       cooldownHours,
       ...(opts.http && { http: opts.http }),
     }),
+    checkConfusion(registry.filter(trusted), {
+      cacheDir: opts.cacheDir,
+      privateScopes: config.privateScopes,
+      ...(opts.http && { http: opts.http }),
+    }),
   ]);
-  warnings.push(...facts.warnings);
+  warnings.push(...facts.warnings, ...confusion.warnings);
+  for (const [id, found] of confusion.signals) signals.set(id, [...(signals.get(id) ?? []), ...found]);
   const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {
     const found: Signal[] = hijackSignals(f, now(), cooldownHours);

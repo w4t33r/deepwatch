@@ -4,12 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 deepwatch (npm package `deepwatch-cli`, command `deepwatch`) scans a lockfile **before** install. It reads only the lockfile and registry metadata, and never installs or runs a dependency. It ranks advisories (OSV, CISA KEV, EPSS) and registry hijack signals into an explainable 0-100 score, then exits 0 (pass), 1 (a finding meets `--fail-on`) or 2 (error, no verdict). `README.md` is the user-facing spec for options, scoring tables and lockfile support.
 
+Three commands: `scan [lockfile]`, `inspect <name@version>` (one version's registry history with no age limits, scored and exited like a scan) and `update` (refresh the KEV/EPSS cache).
+
 ## Commands
 
-Requires Node 24+. On an older Node, `npm test` fails with `Could not find 'test/**/*.test.ts'`: switch Node (for example `nvm use 24`).
+Requires Node 24+. On an older Node, `npm test` fails with `Could not find 'test/**/*.test.ts'`. Switch in the same command, since shell state does not carry over between commands: `nvm use 24 >/dev/null && npm run check`.
 
 ```sh
-npm ci                     # dev deps only (typescript, @types/node); install scripts are off via .npmrc
+npm ci                     # dev deps only (typescript, @types/node); .npmrc turns install scripts off and saves exact versions
 node src/cli.ts scan       # run from source: Node strips the types, no build step
 npm run check              # tsc type check, then all tests
 npm test                   # tests only (node:test)
@@ -34,7 +36,7 @@ CI (`.github/workflows/ci.yml`) runs, in order: `node src/cli.ts scan package-lo
 
 Pipeline: `cli.ts` → `main.ts` → `scan.ts` → `report.ts`
 
-- **`main.ts`** parses arguments with `node:util` `parseArgs`, maps errors to exit codes, and writes JSON/CSV. It takes an `Io` (stdout/stderr) and `Deps` (fake `fetch`, KEV/EPSS URLs, fixed `now`), which is how tests drive the whole CLI offline.
+- **`main.ts`** parses arguments with `node:util` `parseArgs`, maps errors to exit codes, and writes JSON/CSV. It takes an `Io` (stdout/stderr) and `Deps` (fake `fetch`, KEV/EPSS URLs, fixed `now`, `env`), which is how tests drive the whole CLI offline. stdout holds only the table, or the JSON with `--json -`; warnings, the summary line and GitHub annotations go to stderr, so `--json -` stays valid JSON.
 - **`scan.ts`** orchestrates:
   1. parse the lockfile into unique `LockedPackage`s (`types.ts`);
   2. split out registry packages (git/file/remote ones are only listed in a warning);
@@ -43,7 +45,7 @@ Pipeline: `cli.ts` → `main.ts` → `scan.ts` → `report.ts`
   5. load KEV/EPSS **only if some advisory has a CVE**;
   6. `buildFindings` (`score.ts`).
 
-  The `Report` interface in `scan.ts` is the JSON output format, a public contract.
+  `Report` (`scan.ts`) and `Inspection` (`inspect.ts`) are the JSON outputs of `scan` and `inspect`: public contracts.
 - **`lockfile/`**: `index.ts` picks a parser by file name and content, and `findLockfile` auto-detects the lockfile (two package managers' lockfiles in one folder is an error). Each parser feeds entries into `PackageCollector` (`collect.ts`), which merges copies of one `name@version`: a single prod copy makes it prod, and any install script marks it. npm and pnpm v6 lockfiles carry dev/optional flags. pnpm v9 and Bun do not, so `graph.ts` `classify` derives the flags by walking from the roots. Yarn records neither (all packages count as prod, with a warning). `spec.ts` handles `name@spec` splitting, npm aliases (`npm:real@ver`) and git specs.
 - **`lockfile/tamper.ts`** checks the lockfile itself, offline, before anything is fetched. It looks at `entries` (every copy, not the merged packages, so a tampered copy can't hide behind a clean one) and flags URLs that don't name the package on a configured registry, foreign hosts, plain URLs the project didn't ask for, `http://` and missing integrity. Parsers return a `LockfileData` (`collect.ts`) whose `specs` hold **only the project's own** dependency specs (lockfile root/workspaces, pnpm importers, Bun `workspaces`, Yarn 2+ workspace entries) plus the `package.json` next to the lockfile. Specs that a dependency's entry claims are only written in the lockfile, so an attacker could add them: never trust them. Allowed registries come from npmjs/yarnpkg, `.npmrc` (next to the lockfile and `$npm_config_userconfig`), `$npm_config_registry` and `--registry`. `scan.ts` never requests a URL that has a URL signal (`isUrlSignal`).
 - **`lockfile/yaml.ts`** is deliberately strict. Anchors, aliases, tags, tabs and duplicate keys throw `InputError` rather than risk a package going unread. Keep it strict when extending it.
@@ -55,8 +57,8 @@ Pipeline: `cli.ts` → `main.ts` → `scan.ts` → `report.ts`
   Recent uploads also get dependency names (for `new-dependency`) and, when both versions have provenance, their attestations (repository and workflow, for `provenance-source-changed`). Uploads within the cooldown get the full packument, where `_npmUser` is compared in memory for `new-publisher`; only the boolean is stored.
 
   Results are cached in `<cache-dir>/registry.json`, keyed by tarball URL (bump `CACHE_VERSION` if the shape changes). Only the listed fields are kept: never store maintainer or publisher names or e-mails. If the lockfile names no registry (pnpm, Yarn 2+, Bun) and npmjs has no such package at all, that is a warning (likely a private package), not a removal.
-- **`intel/`**: `cache.ts` downloads the KEV JSON (CISA, then a GitHub mirror) and EPSS daily CSVs (current and about 30 days back, for the trend). Downloads are validated, then written via a temp file and rename, with a 24 h TTL. A failed download falls back to the cache with a warning. `--offline` reads only the cache, and a missing cache is an error.
-- **`score.ts`** holds advisory points, the dev discount (not applied to malware or KEV), `--fail-on` policies and `SUSPECT_THRESHOLD`. Hijack signal points are `SIGNAL_POINTS` in `registry/signals.ts`. Every point must carry a `Reason` text, because the WHY column and the JSON list each one.
+- **`intel/`**: `cache.ts` downloads the KEV JSON (CISA, then a GitHub mirror) and EPSS daily CSVs (current and about 30 days back, for the trend). Downloads are validated, then written via a temp file and rename, with a 24 h TTL. A failed download falls back to the cache with a warning. `--offline` reads only the cache, and a missing cache is an error. `deepwatch update` is `loadIntel` with `force: true`; it exits 2 unless both KEV and EPSS downloaded.
+- **`score.ts`** holds advisory points, the dev discount (not applied to malware or KEV), `--fail-on` policies and `SUSPECT_THRESHOLD`. Signal points live next to their checks: `SIGNAL_POINTS` (`registry/signals.ts`) and `LOCKFILE_POINTS` (`lockfile/tamper.ts`). Both add up to `hijackScore` (capped at 100), which `--fail-on suspect` compares with `SUSPECT_THRESHOLD`. Every point must carry a `Reason` text, because the WHY column and the JSON list each one.
 - **`actions.ts`** turns failing findings into `Action`s (kind, evidence, steps), most serious first: malware, then tampered lockfile, likely hijack, KEV, plain advisory. `report.ts` renders them below the table, and other outputs should reuse `planActions` instead of writing their own advice. Suggested commands go through `shellQuote`. A URL that isn't `SAFE_URL` is left out of a command entirely.
 - **`color.ts`**: `useColor(env, isTTY)` decides per stream (`FORCE_COLOR` wins, then `NO_COLOR`, then TTY), and `cli.ts` passes the result in `Io.color`. Renderers pad first and color after, so widths stay right. Tests run without color.
 - **`inspect.ts`**: `deepwatch inspect`. It calls `registry.ts` `lookup()` with `deep: true` (no age windows, scripts and provenance of both versions, raw documents returned, and for a removed version the packument timeline), but scores through `asScanned()`, so its verdict matches `scan`. It never fetches a URL from `--lockfile`.
@@ -69,11 +71,13 @@ Pipeline: `cli.ts` → `main.ts` → `scan.ts` → `report.ts`
 - **Missing data is "no data"**, never treated as low risk (for example, a CVE without an EPSS score adds nothing and says so).
 - Text from outside (lockfile, registry, OSV) goes through `clean()` (`src/text.ts`) before it is printed: it strips control, zero-width and bidi characters. Treat the lockfile as possibly hostile too.
 - Each `Signal` carries a stable `code` (`SignalCode` in `types.ts`). The report and tools key off it, so don't rename codes.
-- When changing points, policies, options or the report shape, update the matching tables in `README.md` and add an entry under `[Unreleased]` in `CHANGELOG.md`. Before 1.0, only a minor version may change the score, the report format or `--fail-on` policies; a patch version must not.
+- When changing points, policies, options or the report shape, update the matching tables in `README.md` (Options, Score, Hijack signals, Lockfile checks) and `USAGE` in `main.ts`, and add an entry under `[Unreleased]` in `CHANGELOG.md`. Before 1.0, only a minor version may change the score, the report format or `--fail-on` policies; a patch version must not.
 
 ## Tests
 
 `node:test` with `node:assert/strict`. No test touches the network. HTTP goes through `test/helpers/fake-fetch.ts` (`fakeFetch(handler)` records `calls`), passed via `HttpOptions.fetch` or `Deps.http`. Use `attempts: 1, backoffMs: 0` to avoid retry delays. OSV responses are recorded in `test/fixtures/osv/`, and lockfile samples for every format are in `test/fixtures/lockfiles/`. `test/main.test.ts` shows the full offline CLI harness: a fixed `now`, and a temp `--cache-dir` per run.
+
+Always pass `env` (`Deps.env`, `ScanOptions.env`, `InspectOptions.env`), as `test/main.test.ts` does. Without it the code falls back to `process.env`, so the developer's `npm_config_userconfig` (`~/.npmrc` registries) or CI's `GITHUB_ACTIONS` changes the result. Code that needs an environment variable takes an `Env` (`types.ts`) and never reads `process.env` itself.
 
 ## Releases and conventions
 

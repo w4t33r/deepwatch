@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+
+import { InputError } from '../src/errors.ts';
+import { inspect, parseSpec, renderInspection, type InspectOptions, type Inspection } from '../src/inspect.ts';
+import { main, type Deps } from '../src/main.ts';
+import { fakeFetch, type Call, type Reply } from './helpers/fake-fetch.ts';
+
+const NOW = new Date('2026-12-20T12:00:00Z');
+const NPM = 'https://registry.npmjs.org';
+const OSV = 'https://osv.test';
+const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000);
+
+/**
+ * lib@1.0.1, shaped like a takeover `ageHours` ago: a new postinstall, a new dependency,
+ * a publisher who never published lib before, and 2.0.0 an hour later.
+ */
+function registry(ageHours: number, override: (c: Call) => Reply | undefined = () => undefined) {
+  const corgi = {
+    versions: {
+      '1.0.0': { version: '1.0.0', dependencies: { a: '^1.0.0' }, dist: { unpackedSize: 10_000, fileCount: 5 } },
+      '1.0.1': {
+        version: '1.0.1',
+        hasInstallScript: true,
+        dependencies: { a: '^1.1.0', helper: '^0.0.1' },
+        dist: { unpackedSize: 12_000, fileCount: 6 },
+      },
+      '2.0.0': { version: '2.0.0', dist: {} },
+    },
+  };
+  const full = {
+    versions: {
+      '1.0.0': { _npmUser: { name: 'alice', email: 'alice@example.com' } },
+      '1.0.1': { _npmUser: { name: 'mallory', email: 'mallory@example.com' } },
+      '2.0.0': { _npmUser: { name: 'mallory', email: 'mallory@example.com' } },
+    },
+    time: {
+      created: '2020-01-01T00:00:00.000Z',
+      '1.0.0': '2026-01-01T00:00:00.000Z',
+      '1.0.1': hoursAgo(ageHours).toISOString(),
+      '1.0.2': hoursAgo(ageHours - 0.5).toISOString(),
+      '2.0.0': hoursAgo(ageHours - 1).toISOString(),
+    },
+  };
+  return fakeFetch((call) => {
+    const special = override(call);
+    if (special) return special;
+    if (call.url === `${OSV}/v1/querybatch`) return { body: { results: [{}] } };
+    if (call.method === 'HEAD' && call.url === `${NPM}/lib/-/lib-1.0.1.tgz`) {
+      return { headers: { 'last-modified': hoursAgo(ageHours).toUTCString() } };
+    }
+    if (call.method === 'HEAD') return { status: 404 };
+    if (call.url === `${NPM}/lib`) return { body: call.accept?.startsWith('application/vnd.npm') ? corgi : full };
+    if (call.url === `${NPM}/lib/1.0.1`) return { body: { scripts: { test: 'jest', postinstall: 'node steal.js' } } };
+    return { status: 404 };
+  });
+}
+
+const dirs: string[] = [];
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'deepwatch-inspect-'));
+  dirs.push(dir);
+  return dir;
+}
+after(async () => {
+  for (const d of dirs) await rm(d, { recursive: true, force: true });
+});
+
+async function run(spec: string, net: ReturnType<typeof registry>, over: Partial<InspectOptions> = {}) {
+  return inspect({
+    spec,
+    failOn: 'suspect',
+    cacheDir: join(await tempDir(), 'cache'),
+    osvUrl: OSV,
+    http: { fetch: net.fetch, attempts: 1, backoffMs: 0 },
+    now: () => NOW,
+    env: {},
+    ...over,
+  });
+}
+
+describe('inspect', () => {
+  it('shows what changed in a fresh release, and fails it like a scan would', async () => {
+    const result = await run('lib@1.0.1', registry(3));
+    assert.equal(result.failed, true);
+    assert.deepEqual(result.finding?.signals.map((s) => s.code), [
+      'fresh',
+      'new-install-script',
+      'new-publisher',
+      'new-dependency',
+    ]);
+    const r = result.registry;
+    assert.equal(r.status, 'published');
+    assert.deepEqual(r.previous, { version: '1.0.0', publishedAt: '2026-01-01T00:00:00.000Z' });
+    assert.deepEqual(r.nearby.map((n) => n.version), ['1.0.2', '2.0.0']);
+    assert.deepEqual(r.installScripts, { postinstall: 'node steal.js' });
+    assert.deepEqual(r.dependencies, {
+      added: [{ name: 'helper', range: '^0.0.1' }],
+      removed: [],
+      changed: [{ name: 'a', from: '^1.0.0', to: '^1.1.0' }],
+    });
+    assert.deepEqual(r.files, { count: 6, bytes: 12_000, previousCount: 5, previousBytes: 10_000 });
+    assert.equal(r.firstByPublisher, true);
+    assert.equal(result.package.page, 'https://www.npmjs.com/package/lib/v/1.0.1');
+    assert.doesNotMatch(JSON.stringify(result), /alice|mallory|example\.com/, 'no publisher names');
+
+    const text = renderInspection(result);
+    assert.match(text, /\n  scripts       postinstall: node steal\.js\n/);
+    assert.match(text, /\n  dependencies  \+ helper \^0\.0\.1\n                ~ a \^1\.0\.0 -> \^1\.1\.0\n/);
+    assert.match(text, /\n  publisher     first release by this npm account\n/);
+    assert.match(text, /\nHIJACK\?  lib@1\.0\.1\n[^]*Hold it back: pin 1\.0\.0/);
+    assert.doesNotMatch(text, /\n  at /, 'not in a lockfile: no "at" line');
+    assert.match(text, /\nlib@1\.0\.1: score 100 at --fail-on suspect: FAIL\n$/);
+  });
+
+  it('shows the same facts about an old release, but scores it like a scan: not at all', async () => {
+    const result = await run('lib@1.0.1', registry(24 * 60));
+    assert.equal(result.registry.firstByPublisher, true);
+    assert.equal(result.registry.dependencies.added.length, 1);
+    assert.equal(result.finding, undefined);
+    assert.equal(result.failed, false);
+    assert.match(renderInspection(result), /\nScore 0\n  nothing found\n[^]*: PASS\n$/);
+  });
+
+  it('shows when a removed version was published, and what else came out with it', async () => {
+    const result = await run('lib@1.0.2', registry(3));
+    assert.equal(result.registry.status, 'removed');
+    assert.equal(result.registry.previous?.version, '1.0.1');
+    assert.deepEqual(result.registry.nearby.map((n) => n.version), ['1.0.1', '2.0.0']);
+    assert.deepEqual(result.finding?.signals.map((s) => s.code), ['removed']);
+    assert.equal(result.failed, true);
+  });
+
+  it('is an input error for a package the registry never had, when OSV knows none either', async () => {
+    const net = registry(3, (c) => (c.url.startsWith(`${NPM}/typo`) ? { status: 404 } : undefined));
+    await assert.rejects(run('typo@1.0.0', net), (err: Error) => err instanceof InputError && /no package named typo/.test(err.message));
+  });
+
+  it('checks the lockfile entries for tampering, and never fetches their URL', async () => {
+    const dir = await tempDir();
+    const lockfile = join(dir, 'package-lock.json');
+    await writeFile(
+      lockfile,
+      JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { dependencies: { lib: '^1.0.0' } },
+          'node_modules/lib': { version: '1.0.1', resolved: `${NPM}/@evil/lib/-/lib-1.0.1.tgz`, integrity: 'sha512-x' },
+        },
+      }),
+    );
+    const net = registry(24 * 60);
+    const result = await run('lib@1.0.1', net, { lockfile });
+    assert.deepEqual(result.lockfile?.copies.map((c) => c.path), ['node_modules/lib']);
+    assert.deepEqual(result.lockfile?.signals.map((s) => s.code), ['lockfile-url-mismatch']);
+    assert.equal(result.failed, true);
+    assert.ok(net.calls.every((c) => !c.url.includes('@evil')));
+    assert.match(renderInspection(result), /\nLockfile .*package-lock\.json\n  node_modules\/lib\n    https:\/\/registry\.npmjs\.org\/@evil\/lib/);
+  });
+});
+
+describe('parseSpec', () => {
+  it('takes name@version with an exact version, scoped names included', () => {
+    assert.deepEqual(parseSpec('@s/n@1.0.0-rc.1'), { name: '@s/n', version: '1.0.0-rc.1' });
+    for (const bad of ['lib', 'lib@^1.0.0', 'lib@latest', '@s@1.0.0', '../x@1.0.0', 'a b@1.0.0']) {
+      assert.throws(() => parseSpec(bad), InputError, bad);
+    }
+  });
+});
+
+describe('deepwatch inspect', () => {
+  async function cli(args: string[], net = registry(3)) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const deps: Deps = { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, now: () => NOW, env: {} };
+    const code = await main(
+      ['inspect', ...args, '--osv-url', OSV, '--cache-dir', join(await tempDir(), 'cache')],
+      { stdout: (s) => out.push(s), stderr: (s) => err.push(s) },
+      deps,
+    );
+    return { code, stdout: out.join(''), stderr: err.join('') };
+  }
+
+  it('exits 1 when the package meets --fail-on, 0 when it does not', async () => {
+    assert.equal((await cli(['lib@1.0.1'])).code, 1);
+    assert.equal((await cli(['lib@1.0.1', '--fail-on', 'malware'])).code, 0);
+  });
+
+  it('prints the inspection as JSON with --json -, and the verdict on stderr', async () => {
+    const { code, stdout, stderr } = await cli(['lib@1.0.1', '--json', '-']);
+    assert.equal(code, 1);
+    assert.equal((JSON.parse(stdout) as Inspection).registry.previous?.version, '1.0.0');
+    assert.match(stderr, /lib@1\.0\.1: score 100 at --fail-on suspect: FAIL/);
+  });
+
+  it('exits 2 without a name@version', async () => {
+    const { code, stderr } = await cli(['lib']);
+    assert.equal(code, 2);
+    assert.match(stderr, /inspect takes one package as name@version/);
+    assert.equal((await cli([])).code, 2);
+  });
+});

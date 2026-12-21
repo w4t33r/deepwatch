@@ -7,6 +7,7 @@ import { loadIntel } from './intel/cache.ts';
 import { findLockfile } from './lockfile/index.ts';
 import { paint } from './color.ts';
 import { annotations, stepSummary } from './github.ts';
+import { inspect, inspectSummary, renderInspection } from './inspect.ts';
 import { renderCsv, renderTable, summaryLine } from './report.ts';
 import { scan, type Report } from './scan.ts';
 import { parseFailOn } from './score.ts';
@@ -36,6 +37,9 @@ export interface Deps {
 
 export const USAGE = `Usage:
   deepwatch scan [lockfile] [options]   check a lockfile (default: the one in the current folder)
+  deepwatch inspect <name@version> [options]
+                                        look into one package: its registry history,
+                                        advisories and score
   deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
   deepwatch --version                   print the version
 
@@ -58,6 +62,12 @@ Options for scan:
                        (they are on there; --github turns them on elsewhere)
   --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
 
+Options for inspect: --fail-on, --cooldown, --json, --offline, --cache-dir and
+--osv-url as for scan, and:
+  --lockfile <file>    also show the package's entries in this lockfile, checked
+                       for tampering
+  --registry <url>     the registry to ask. Default: https://registry.npmjs.org
+
 Exit codes: 0 pass, 1 findings at --fail-on, 2 error (no verdict).
 `;
 
@@ -71,6 +81,8 @@ export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Pr
         return await runScan(rest, io, deps);
       case 'update':
         return await runUpdate(rest, io, deps);
+      case 'inspect':
+        return await runInspect(rest, io, deps);
       case 'version':
       case '--version':
       case '-v':
@@ -117,10 +129,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     },
   });
   if (positionals.length > 1) throw new InputError('scan takes one lockfile');
-  const cooldownHours = Number(values.cooldown);
-  if (!/^\d+$/.test(values.cooldown) || cooldownHours < 1 || cooldownHours > 24 * 30) {
-    throw new InputError(`--cooldown must be whole hours from 1 to 720, got "${values.cooldown}"`);
-  }
+  const cooldownHours = parseCooldown(values.cooldown);
 
   const report = await scan({
     lockfile: positionals[0] ?? (await findLockfile(process.cwd())),
@@ -169,6 +178,60 @@ async function reportToGithub(report: Report, io: Io, env: Env): Promise<void> {
   } catch (err) {
     io.stderr(`warning: cannot write the GitHub step summary: ${clean((err as Error).message)}\n`);
   }
+}
+
+async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: [...args],
+    allowPositionals: true,
+    options: {
+      'fail-on': { type: 'string', default: 'suspect' },
+      cooldown: { type: 'string', default: '72' },
+      registry: { type: 'string' },
+      lockfile: { type: 'string' },
+      json: { type: 'string' },
+      offline: { type: 'boolean', default: false },
+      'cache-dir': { type: 'string', default: DEFAULT_CACHE },
+      'osv-url': { type: 'string' },
+    },
+  });
+  if (positionals.length !== 1) {
+    throw new InputError('inspect takes one package as name@version, e.g. lodash@4.17.21');
+  }
+  const result = await inspect({
+    spec: positionals[0] as string,
+    failOn: parseFailOn(values['fail-on']),
+    cooldownHours: parseCooldown(values.cooldown),
+    cacheDir: values['cache-dir'],
+    offline: values.offline,
+    env: deps.env ?? process.env,
+    ...(values.registry && { registry: values.registry }),
+    ...(values.lockfile && { lockfile: values.lockfile }),
+    ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
+    ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
+    ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
+    ...(deps.http && { http: deps.http }),
+    ...(deps.now && { now: deps.now }),
+  });
+  const warn = paint(io.color?.stderr ?? false).yellow('warning:');
+  for (const w of result.warnings) io.stderr(`${warn} ${clean(w)}\n`);
+  const json = `${JSON.stringify(result, null, 2)}\n`;
+  if (values.json === '-') {
+    io.stdout(json);
+    io.stderr(`${inspectSummary(result, io.color?.stderr ?? false)}\n`);
+  } else {
+    io.stdout(renderInspection(result, io.color?.stdout ?? false));
+    if (values.json) await writeOutput(values.json, json);
+  }
+  return result.failed ? EXIT.fail : EXIT.pass;
+}
+
+function parseCooldown(value: string): number {
+  const hours = Number(value);
+  if (!/^\d+$/.test(value) || hours < 1 || hours > 24 * 30) {
+    throw new InputError(`--cooldown must be whole hours from 1 to 720, got "${value}"`);
+  }
+  return hours;
 }
 
 async function runUpdate(args: readonly string[], io: Io, deps: Deps): Promise<number> {

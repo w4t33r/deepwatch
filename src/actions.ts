@@ -106,6 +106,7 @@ export function actionFor(f: Finding, lockfile: string): Action {
           ...(prev
             ? [`See what changed: npm diff ${shellQuote(`--diff=${f.name}@${prev}`)} ${shellQuote(`--diff=${id}`)}`]
             : []),
+          `Look into it: deepwatch inspect ${shellQuote(id)}`,
           ...(registrySignals.some((s) => s.code === 'new-install-script')
             ? ['If it was installed, its install script ran: rotate the tokens and keys it could read.']
             : []),

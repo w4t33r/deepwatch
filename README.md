@@ -35,6 +35,7 @@ for hijacked packages should not itself be pulled in at whatever version is newe
 deepwatch scan                          # the lockfile in the current folder
 deepwatch scan path/to/pnpm-lock.yaml --json report.json --csv report.csv
 deepwatch scan --fail-on 40             # fail on any score >= 40
+deepwatch inspect ua-parser-js@0.7.29   # look into one package version
 deepwatch update                        # refresh the KEV/EPSS cache
 deepwatch --version
 ```
@@ -178,6 +179,40 @@ no package of that name at all (a private package), that is a warning too, and o
 a missing version of a package npmjs knows counts as removed. Only the fields
 above are kept: dependency names, the provenance repository and workflow, and whether
 the publisher is new, but never maintainer or publisher names and e-mails.
+
+## Inspect a package
+
+`deepwatch inspect <name@version>` looks into one version, for deciding whether it was
+hijacked, before adding it or after a scan flagged it:
+
+```
+ua-parser-js@0.7.29
+  page          https://www.npmjs.com/package/ua-parser-js/v/0.7.29
+
+Registry
+  status        removed from the registry (npm removes malware this way)
+  published     2021-10-22 12:15 UTC, 1886 days ago
+  previous      0.7.28, 2021-04-10 14:42 UTC
+  nearby        5 other version(s) within 24 h: 0.8.0 (2021-10-22 12:16 UTC), 1.0.0 (2021-10-22 12:16 UTC), ...
+
+Advisories
+  GHSA-pjwm-rvh2-c87w (HIGH) MALWARE, score 100: Embedded malware in ua-parser-js
+  ...
+```
+
+For a published version it shows the publish time and the previous version's, other
+versions published within 24 hours (a takeover often publishes several at once), size
+and file count against the previous version, install scripts in full, dependencies
+added, removed or with a new range, the provenance repository and workflow of both
+versions, whether the publisher is a new npm account (the name is not shown), and any
+deprecation. Then the OSV advisories, the score and, if it fails, what to do.
+
+Unlike a scan, these registry facts have no age limits, but the score and the exit code
+are the ones a scan would give: `inspect` exits `1` when the version meets `--fail-on`.
+With `--lockfile <file>` it also lists the package's entries in that lockfile and checks
+them for tampering; a URL from the lockfile is never requested. `--registry <url>` asks
+another registry than npmjs. `--json`, `--offline`, `--cache-dir`, `--cooldown` and
+`--osv-url` work as for `scan`.
 
 ## Lockfile checks
 

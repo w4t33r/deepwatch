@@ -138,7 +138,7 @@ function actionMarkdown(a: Action): string[] {
 
 /** A step, with a trailing shell command shown as code. */
 function step(text: string): string {
-  const m = /^(.*?: )((?:git|npm) .+)$/.exec(text);
+  const m = /^(.*?: )((?:git|npm|deepwatch) .+)$/.exec(text);
   return m ? `${md(m[1] as string)} ${code(m[2] as string)}` : md(text);
 }
 

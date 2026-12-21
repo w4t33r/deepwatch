@@ -125,10 +125,14 @@ describe('planActions', () => {
     assert.deepEqual(a?.steps, [
       'Hold it back: pin 1.0.0 (npm overrides, Yarn resolutions, pnpm.overrides) until it is checked.',
       'See what changed: npm diff --diff=pkg@1.0.0 --diff=pkg@1.0.1',
+      'Look into it: deepwatch inspect pkg@1.0.1',
       'If it was installed, its install script ran: rotate the tokens and keys it could read.',
     ]);
     const [b] = planActions(report([withSignals([signal('new-publisher', 25), signal('new-dependency', 25)])]));
-    assert.deepEqual(b?.steps, ['Hold it back to the version before it until it is checked.']);
+    assert.deepEqual(b?.steps, [
+      'Hold it back to the version before it until it is checked.',
+      'Look into it: deepwatch inspect pkg@1.0.1',
+    ]);
   });
 
   it('says whether a KEV vulnerability has a fix', () => {

@@ -24,6 +24,11 @@ the score, the report format or exit-code policies; a patch version does not.
   Findings record the `previous` version, and lockfile URL signals their `url`.
 - Colors in a terminal: failing rows, the action block and the verdict. `NO_COLOR` and
   `FORCE_COLOR` are honored.
+- `deepwatch inspect <name@version>`: one version's registry history with no age limit
+  (publish times, versions published within 24 hours, size, install scripts in full,
+  dependency changes, provenance of both versions, a new publisher, deprecation), its
+  advisories and its score, with the exit code of a scan. `--lockfile` adds its entries
+  in a lockfile, checked for tampering. `HIJACK?` advice now points to it.
 - In GitHub Actions: an annotation per finding on its lockfile line (errors with what
   to do for failing ones, warnings for the rest, at most 10 of each), and a Markdown
   step summary. `--no-github` turns them off, `--github` turns annotations on

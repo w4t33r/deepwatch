@@ -6,6 +6,7 @@ import { after, describe, it } from 'node:test';
 
 import { ServiceError } from '../../src/errors.ts';
 import {
+  asScanned,
   checkRegistry,
   isFirstByPublisher,
   readProvenance,
@@ -293,6 +294,25 @@ describe('takeover facts', () => {
     assert.ok(calls.every((c) => !c.url.startsWith('https://evil.example')));
     assert.equal(facts.get('lib@1.0.1')?.current?.provenanceSource, undefined);
     assert.equal(facts.get('lib@1.0.1')?.previous?.provenanceSource, undefined);
+  });
+});
+
+describe('asScanned', () => {
+  const deep = (uploaded: number) => ({
+    uploadedAt: new Date(NOW.getTime() - uploaded * 3_600_000).toISOString(),
+    publishedAt: new Date(NOW.getTime() - uploaded * 3_600_000).toISOString(),
+    newPublisher: true,
+    current: { version: '1.0.1', hasInstallScript: false, provenance: false },
+  });
+
+  it('keeps what a scan reads for the upload age', () => {
+    assert.deepEqual(asScanned(deep(3), NOW), deep(3), 'within the cooldown: everything');
+    const week = asScanned(deep(24 * 7), NOW);
+    assert.equal(week.publishedAt, undefined, 'past the cooldown: no publish time');
+    assert.equal(week.newPublisher, undefined, 'nor publisher');
+    assert.ok(week.current);
+    assert.deepEqual(asScanned(deep(24 * 60), NOW), { uploadedAt: deep(24 * 60).uploadedAt, old: true });
+    assert.deepEqual(asScanned({ removed: true }, NOW), { removed: true });
   });
 });
 

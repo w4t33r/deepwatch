@@ -74,7 +74,7 @@ export function renderActions(actions: readonly Action[], c: Paint = paint(false
     lines.push(
       '',
       `${tint(a.kind, c)(c.bold(ACTION_LABELS[a.kind]))}  ${a.pkg}`,
-      ...block('at', [a.at]),
+      ...block('at', a.at === '-' ? [] : [a.at]),
       ...block('why', a.why),
       ...block('do', a.steps),
     );

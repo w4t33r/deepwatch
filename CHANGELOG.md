@@ -7,6 +7,8 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 
 - Lockfile checks, on every copy of every package and offline: a `resolved` URL that
@@ -74,5 +76,6 @@ First release.
   2 error.
 - `deepwatch --version`, and the version in the JSON report.
 
-[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/w4t33r/deepwatch-cli/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/w4t33r/deepwatch-cli/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/w4t33r/deepwatch-cli/releases/tag/v0.1.0

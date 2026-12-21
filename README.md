@@ -290,6 +290,27 @@ Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the plain
 check applies to it. git and local packages are not checked. Text from the lockfile, the
 registry and advisories is printed without control, zero-width or bidi characters.
 
+## Typosquatting
+
+The names the project itself depends on (its lockfile root, workspaces and
+`package.json`), and the names a release newly added as dependencies, are compared
+offline with about 7,900 popular npm names: the 5,000 most downloaded and the ones most
+packages depend on, from [npm-high-impact](https://github.com/wooorm/npm-high-impact)
+(MIT). A popular name itself is never flagged.
+
+| Looks like a popular package because | Points |
+| --- | --- |
+| Only separators differ (`crossenv`, `babelcli`) | +30 |
+| A popular name with `js` or `node` around it (`nodemailer-js`, `node-lodash`) | +30 |
+| Letters that look alike (`rnocha`, `1odash`) | +30 |
+| One letter off, for names of 6 letters or more (`mongose`, `expres`); a trailing `s` or digit added is not counted | +30 |
+
+Measured on the 15,000 high-impact packages outside the list (all legitimate), 0.62%
+are flagged; of 38 known typosquats (the 2017 crossenv campaign and others), 27 are
+caught, and most of the rest imitate names that are not npm packages (ffmpeg, opencv).
+A typosquat alone does not fail `--fail-on suspect`; with a fresh release or an install
+script it does.
+
 ## Dependency confusion
 
 A package from a private registry whose name is free, or taken, on public npmjs is a

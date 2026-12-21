@@ -166,3 +166,38 @@ describe('scan with the content check', () => {
     assert.ok(off.calls.every((c) => !c.url.endsWith('.tgz') || c.method === 'HEAD'), 'no tarball downloaded');
   });
 });
+
+describe('scan with the typosquat check', () => {
+  it('flags a direct dependency named like a popular package, offline', async () => {
+    const dir = await tempDir();
+    const lock = {
+      name: 'app',
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'app', dependencies: { crossenv: '^6.1.1', 'cross-env': '^7.0.0' } },
+        'node_modules/crossenv': { version: '6.1.1', resolved: `${NPM}/crossenv/-/crossenv-6.1.1.tgz`, integrity: 'sha512-AAAA' },
+        'node_modules/cross-env': { version: '7.0.3', resolved: `${NPM}/cross-env/-/cross-env-7.0.3.tgz`, integrity: 'sha512-BBBB' },
+      },
+    };
+    await writeFile(join(dir, 'package-lock.json'), JSON.stringify(lock));
+    const net = fakeFetch((call) => {
+      if (call.url.endsWith('/v1/querybatch')) return { body: { results: [{}, {}] } };
+      if (call.method === 'HEAD') return { headers: { 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } };
+      return { status: 404 };
+    });
+    const report = await scan({
+      lockfile: join(dir, 'package-lock.json'),
+      failOn: 'suspect',
+      cacheDir: await tempDir(),
+      osvUrl: 'https://osv.test',
+      env: {},
+      now: () => NOW,
+      http: http(net.fetch),
+    });
+    assert.deepEqual(
+      report.findings.map((f) => `${f.name}: ${f.signals.map((s) => `${s.code} ${s.text} +${s.points}`).join('; ')}`),
+      ['crossenv: typosquat name looks like the popular cross-env (only separators differ) +30'],
+    );
+  });
+});
+

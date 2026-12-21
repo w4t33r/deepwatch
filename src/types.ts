@@ -20,6 +20,7 @@ export type SignalCode =
   | 'new-binary'
   | 'content-integrity-mismatch'
   | 'public-name-clash'
+  | 'typosquat'
   | 'lockfile-url-mismatch'
   | 'lockfile-foreign-host'
   | 'lockfile-undeclared-url'

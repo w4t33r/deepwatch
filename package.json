@@ -42,10 +42,12 @@
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc",
     "check": "npm run typecheck && npm test",
-    "check-pack": "node scripts/check-pack.js"
+    "check-pack": "node scripts/check-pack.js",
+    "gen:popular": "node scripts/gen-popular.js"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
+    "npm-high-impact": "1.14.0",
     "typescript": "7.1.2"
   }
 }

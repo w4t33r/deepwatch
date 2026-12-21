@@ -54,6 +54,20 @@ describe('every lockfile format', () => {
     }
   });
 
+  it('records the names of the project dependencies, aliases by their real name', () => {
+    const want = ['@sindresorhus/is', 'chalk', 'debug', 'esbuild', 'is-number', 'is-odd', 'ms', 'semver', 'supports-color', 'uuid'];
+    for (const [file, as] of [
+      ['npm-package-lock.json', 'package-lock.json'],
+      ['pnpm-v6.yaml', 'pnpm-lock.yaml'],
+      ['pnpm-v9.yaml', 'pnpm-lock.yaml'],
+      ['yarn-berry.lock', 'yarn.lock'],
+      ['bun.lock', 'bun.lock'],
+    ] as const) {
+      assert.deepEqual([...parseLockfile(as, fixture(file)).directNames].sort(), want, file);
+    }
+    assert.deepEqual([...parseLockfile('yarn.lock', fixture('yarn-v1.lock')).directNames], [], 'Yarn 1 records none');
+  });
+
   it('reports aliases under the real package name', () => {
     for (const [label, pkgs] of formats) {
       assert.ok(pkgs.some((p) => p.name === 'ms' && p.version === '2.0.0'), label);

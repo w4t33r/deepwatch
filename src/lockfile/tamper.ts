@@ -5,6 +5,7 @@ import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
 import type { Entry } from './collect.ts';
+import { realName } from './spec.ts';
 
 /**
  * Lockfile tampering: entries that make the package manager fetch something other than
@@ -260,6 +261,14 @@ export function npmrcRegistries(
  * that cannot be read, gives none (with a warning for the latter).
  */
 export async function manifestSpecs(lockfile: string, warnings: string[]): Promise<string[]> {
+  return (await manifestDeps(lockfile, warnings)).specs;
+}
+
+/** Dependency specs and names (real names behind npm aliases) of the package.json next to the lockfile. */
+export async function manifestDeps(
+  lockfile: string,
+  warnings: string[],
+): Promise<{ specs: string[]; names: string[] }> {
   const file = join(dirname(lockfile), 'package.json');
   let manifest: unknown;
   try {
@@ -268,16 +277,21 @@ export async function manifestSpecs(lockfile: string, warnings: string[]): Promi
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       warnings.push(`cannot read ${file}: ${(err as Error).message}`);
     }
-    return [];
+    return { specs: [], names: [] };
   }
-  if (typeof manifest !== 'object' || manifest === null) return [];
+  if (typeof manifest !== 'object' || manifest === null) return { specs: [], names: [] };
   const specs: string[] = [];
+  const names: string[] = [];
   for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
     const deps = (manifest as Record<string, unknown>)[field];
     if (typeof deps !== 'object' || deps === null) continue;
-    for (const spec of Object.values(deps)) if (typeof spec === 'string') specs.push(spec);
+    for (const [name, spec] of Object.entries(deps)) {
+      if (typeof spec !== 'string') continue;
+      specs.push(spec);
+      names.push(realName(name, spec));
+    }
   }
-  return specs;
+  return { specs, names };
 }
 
 function signal(code: SignalCode, text: string, points: number, url?: string): Signal {

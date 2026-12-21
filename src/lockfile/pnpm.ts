@@ -65,12 +65,14 @@ function collectSpecs(doc: Obj, out: PackageCollector): void {
     for (const field of IMPORTER_FIELDS) {
       const deps = importer[field];
       if (!isObj(deps)) continue;
-      for (const dep of Object.values(deps)) {
+      for (const [name, dep] of Object.entries(deps)) {
         if (isObj(dep)) {
           out.spec(dep['specifier']);
           out.spec(dep['version']);
+          out.direct(name, dep['specifier']);
         } else {
           out.spec(dep);
+          out.direct(name, dep);
         }
       }
     }

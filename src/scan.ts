@@ -7,11 +7,13 @@ import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { LineFinder } from './lockfile/locate.ts';
-import { allowedRegistries, isUrlSignal, lockfileSignals, manifestSpecs } from './lockfile/tamper.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
+import { TYPOSQUAT_POINTS, typosquatOf } from './registry/typosquat.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
+import { clean } from './text.ts';
 import type { Env, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -80,7 +82,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const config = await allowedRegistries(opts.lockfile, opts.registries ?? [], opts.env ?? process.env);
   warnings.push(...config.warnings);
-  const specs = new Set([...parsed.specs, ...(await manifestSpecs(opts.lockfile, warnings))]);
+  const manifest = await manifestDeps(opts.lockfile, warnings);
+  const specs = new Set([...parsed.specs, ...manifest.specs]);
   const signals = lockfileSignals(parsed.entries, specs, config.registries);
   if ([...signals.values()].flat().some((s) => s.code === 'lockfile-foreign-host')) {
     warnings.push(
@@ -124,6 +127,20 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     const pkg = registry.find((p) => `${p.name}@${p.version}` === id);
     if (pkg && wantsContentCheck(f, found)) {
       targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, points: found.reduce((n, s) => n + s.points, 0) });
+    }
+  }
+
+  // Typosquats among the names the project chose, and the names a release newly added.
+  const added = [...facts.facts.values()].flatMap((f) =>
+    f.previous ? (f.current?.dependencies ?? []).filter((d) => !f.previous?.dependencies?.includes(d)) : [],
+  );
+  for (const name of new Set([...parsed.directNames, ...manifest.names, ...added])) {
+    const squat = typosquatOf(name);
+    if (!squat) continue;
+    for (const p of registry.filter((r) => r.name === name)) {
+      const id = `${p.name}@${p.version}`;
+      const text = `name looks like the popular ${clean(squat.target, 60)} (${squat.how})`;
+      signals.set(id, [...(signals.get(id) ?? []), { code: 'typosquat', text, points: TYPOSQUAT_POINTS }]);
     }
   }
 

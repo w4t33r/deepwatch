@@ -7,6 +7,19 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Added
+
+- Hijack signals: an install command that fetches and runs something, decodes a payload
+  or runs inline code that reaches out (+30, new or not); the first release in more
+  than a year (+20); two or more other release versions within 24 hours (+15). The
+  last two are looked up within the cooldown.
+
+### Changed
+
+- The install commands of every version uploaded in the last 30 days with an install
+  script are read (one request each, cached), not only new ones.
+- The registry cache format is version 3: cached registry facts are fetched once more.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

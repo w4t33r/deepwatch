@@ -6,7 +6,11 @@ import { POPULAR } from './popular.ts';
  * (popular.ts). A popular name is never a squat itself.
  */
 
-export const TYPOSQUAT_POINTS = 30;
+/**
+ * Below the 30 that a fresh release (+20) would lift to 50: a legitimate package with a
+ * name like a popular one (wouter, tslog) must not fail on each of its releases.
+ */
+export const TYPOSQUAT_POINTS = 25;
 
 export interface Squat {
   /** The popular package it imitates. */

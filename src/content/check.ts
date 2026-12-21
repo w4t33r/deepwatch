@@ -47,6 +47,11 @@ const CACHE_VERSION = 1;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
+/**
+ * Packages read at once. Each holds its tarball and the previous version's in memory,
+ * up to 128 MB unpacked apiece: two at a time bounds a scan to about half a gigabyte.
+ */
+const CONCURRENCY = 2;
 
 interface Cache {
   v: number;
@@ -76,7 +81,7 @@ export async function checkContents(targets: readonly ContentTarget[], opts: Con
   const checked: string[] = [];
   const skipped: string[] = [];
 
-  await mapLimit(chosen, 4, async (t) => {
+  await mapLimit(chosen, CONCURRENCY, async (t) => {
     const id = `${t.pkg.name}@${t.pkg.version}`;
     const previous = t.facts.previous?.version;
     const key = `${t.tarball}#${t.pkg.integrity ?? ''}#${previous ?? ''}`;

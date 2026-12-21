@@ -15,6 +15,18 @@ export interface VersionFacts {
   unpackedSize?: number;
   /** The version carries a provenance attestation (built in CI, linked to a repo). */
   provenance: boolean;
+  /** Names in `dependencies` and `optionalDependencies`; absent when there are none. */
+  dependencies?: string[];
+  /** Where the provenance says it was built. Read only when both versions have provenance. */
+  provenanceSource?: ProvenanceSource;
+}
+
+/** The repository and workflow a provenance attestation names, e.g. github.com/o/r. */
+export interface ProvenanceSource {
+  /** `host/owner/repo`, lowercased, without scheme, `.git` or ref. */
+  repository: string;
+  /** Path of the workflow file, e.g. `.github/workflows/release.yml`. */
+  workflow: string;
 }
 
 export interface RegistryFacts {
@@ -34,6 +46,11 @@ export interface RegistryFacts {
   previous?: VersionFacts;
   /** Install hooks that the current version adds, e.g. { postinstall: "node setup.js" }. */
   newScripts?: Record<string, string>;
+  /**
+   * The npm account that published this version never published an earlier one. Only
+   * this flag is kept, never the account's name; looked up within the cooldown.
+   */
+  newPublisher?: boolean;
 }
 
 export interface RegistryOptions {
@@ -55,7 +72,8 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-const CACHE_VERSION = 1;
+/** 2: dependency names, provenance source and the new-publisher flag. */
+const CACHE_VERSION = 2;
 const HOUR_MS = 3_600_000;
 const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'] as const;
 const CORGI = 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8';
@@ -76,9 +94,11 @@ interface Cache {
  *    such package at all: then it most likely comes from a private registry.
  *    A tarball older than `compareDays` is old: nothing more to check.
  * 2. Recent ones: the abbreviated packument (versions with install-script flag, size,
- *    provenance) to compare with the previous version. If an install hook is new, the
- *    single-version document gives its command.
- * 3. Uploads within `cooldownHours`: the full packument for the exact publish time.
+ *    provenance, dependency names) to compare with the previous version. If an install
+ *    hook is new, the single-version document gives its command. If both versions have
+ *    provenance, their attestations give the repository and workflow they were built from.
+ * 3. Uploads within `cooldownHours`: the full packument for the exact publish time, and
+ *    whether this version's publisher published any earlier one.
  *
  * Published versions are immutable, so results are cached by tarball URL for good
  * (removals are re-checked every run). Only the fields above are kept from the
@@ -173,6 +193,15 @@ async function inspect(
   const previous = previousVersion ? versionFacts(previousVersion, versions[previousVersion]) : undefined;
   if (previous) facts.previous = previous;
 
+  if (previous?.provenance && current.provenance) {
+    const [now, before] = await Promise.all([
+      provenanceSource(versions[pkg.version], base, opts),
+      provenanceSource(versions[previous.version], base, opts),
+    ]);
+    if (now) current.provenanceSource = now;
+    if (before) previous.provenanceSource = before;
+  }
+
   if (current.hasInstallScript && !previous?.hasInstallScript) {
     const doc = await fetchJson(`${base}/${encodeName(pkg.name)}/${encodeURIComponent(pkg.version)}`, {}, opts.http);
     const scripts = isObject(doc) && isObject(doc['scripts']) ? doc['scripts'] : {};
@@ -191,8 +220,115 @@ async function inspect(
     );
     const time = isObject(full) && isObject(full['time']) ? full['time'][pkg.version] : undefined;
     if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) facts.publishedAt = time;
+    if (isFirstByPublisher(full, pkg.version)) facts.newPublisher = true;
   }
   return facts;
+}
+
+/**
+ * Whether `version` is the first release its npm account published of this package,
+ * judged from the full packument's `_npmUser` and `time`. Names are compared here and
+ * dropped. False when it cannot tell: no publisher on this version, or on no earlier one.
+ * A trusted publisher (OIDC from a CI workflow) is not a person's account and is not
+ * counted: a switch to it is a hardening, not a takeover.
+ */
+export function isFirstByPublisher(full: unknown, version: string): boolean {
+  if (!isObject(full) || !isObject(full['versions']) || !isObject(full['time'])) return false;
+  const versions = full['versions'];
+  const time = full['time'];
+  const publisher = (v: string): { name: string; trusted: boolean } | undefined => {
+    const raw = versions[v];
+    const user = isObject(raw) && isObject(raw['_npmUser']) ? raw['_npmUser'] : undefined;
+    return typeof user?.['name'] === 'string'
+      ? { name: user['name'], trusted: user['trustedPublisher'] !== undefined }
+      : undefined;
+  };
+  const by = publisher(version);
+  const at = Date.parse(String(time[version]));
+  if (!by || by.trusted || Number.isNaN(at)) return false;
+  const earlier = new Set(
+    Object.keys(versions)
+      .filter((v) => v !== version && Date.parse(String(time[v])) < at)
+      .flatMap((v) => publisher(v)?.name ?? []),
+  );
+  return earlier.size > 0 && !earlier.has(by.name);
+}
+
+/**
+ * The source a version's provenance names, from the attestations the registry links to.
+ * Only a URL on the same registry is fetched. A 4xx answer means no source. This reads
+ * what the attestation says; it does not verify its signature.
+ */
+async function provenanceSource(
+  raw: unknown,
+  base: string,
+  opts: RegistryOptions,
+): Promise<ProvenanceSource | undefined> {
+  const dist = isObject(raw) && isObject(raw['dist']) ? raw['dist'] : {};
+  const url = isObject(dist['attestations']) ? dist['attestations']['url'] : undefined;
+  if (typeof url !== 'string' || !sameOrigin(url, base)) return undefined;
+  try {
+    return readProvenance(await fetchJson(url, {}, opts.http));
+  } catch (err) {
+    if (err instanceof ServiceError && err.status !== undefined && err.status < 500) return undefined;
+    throw err;
+  }
+}
+
+/**
+ * The repository and workflow of the SLSA provenance in an npm attestations document:
+ * `predicate.buildDefinition.externalParameters.workflow` (SLSA v1), or
+ * `predicate.invocation.configSource` (v0.2, the first npm provenance).
+ */
+export function readProvenance(doc: unknown): ProvenanceSource | undefined {
+  const list = isObject(doc) && Array.isArray(doc['attestations']) ? doc['attestations'] : [];
+  for (const att of list) {
+    if (!isObject(att) || !String(att['predicateType']).startsWith('https://slsa.dev/provenance/')) continue;
+    const bundle = isObject(att['bundle']) ? att['bundle'] : {};
+    const payload = isObject(bundle['dsseEnvelope']) ? bundle['dsseEnvelope']['payload'] : undefined;
+    if (typeof payload !== 'string') continue;
+    let statement: unknown;
+    try {
+      statement = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+    } catch {
+      continue;
+    }
+    const predicate = isObject(statement) && isObject(statement['predicate']) ? statement['predicate'] : {};
+    const v1 = dig(predicate, 'buildDefinition', 'externalParameters', 'workflow');
+    if (typeof v1?.['repository'] === 'string' && typeof v1['path'] === 'string') {
+      return { repository: normalizeRepo(v1['repository']), workflow: v1['path'] };
+    }
+    const v02 = dig(predicate, 'invocation', 'configSource');
+    if (typeof v02?.['uri'] === 'string' && typeof v02['entryPoint'] === 'string') {
+      return { repository: normalizeRepo(v02['uri']), workflow: v02['entryPoint'] };
+    }
+  }
+  return undefined;
+}
+
+/** `git+https://github.com/O/R.git@refs/heads/main` -> `github.com/o/r`. */
+function normalizeRepo(uri: string): string {
+  return uri
+    .replace(/^git\+/, '')
+    .replace(/@refs\/.*$/, '')
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/\.git$/, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+function dig(value: Record<string, unknown>, ...keys: string[]): Record<string, unknown> | undefined {
+  let at: unknown = value;
+  for (const key of keys) at = isObject(at) ? at[key] : undefined;
+  return isObject(at) ? at : undefined;
+}
+
+function sameOrigin(url: string, base: string): boolean {
+  try {
+    return new URL(url).origin === new URL(base).origin;
+  } catch {
+    return false;
+  }
 }
 
 function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
@@ -204,6 +340,8 @@ function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
     provenance: isObject(dist['attestations']) && isObject(dist['attestations']['provenance']),
   };
   if (typeof dist['unpackedSize'] === 'number') facts.unpackedSize = dist['unpackedSize'];
+  const deps = [raw['dependencies'], raw['optionalDependencies']].flatMap((d) => (isObject(d) ? Object.keys(d) : []));
+  if (deps.length > 0) facts.dependencies = [...new Set(deps)].sort();
   return facts;
 }
 

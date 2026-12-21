@@ -122,27 +122,38 @@ version before it on the registry, and looks for what a takeover tends to change
 | The version was removed from the npm registry (npm removes malware) | +60 |
 | A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
 | No provenance, while the previous version had it | +30 |
+| Provenance names another repository or workflow than the previous version's | +30 |
+| The first release by an npm account that published no earlier version (within the cooldown) | +25 |
+| A new dependency in a patch or minor release (a breaking release may add them) | +25 |
 | Unpacked size grew 5x or more, and by at least 100 KB | +25 |
 | Published less than `--cooldown` hours ago (default 72) | +20 |
 
 The signals add up to a hijack score, capped at 100; a package's score is the higher
 of its advisory score and its hijack score. `--fail-on suspect` fails from 50: a
-removal, or two signals together such as a fresh release with a new install script.
+removal, or two signals together such as a fresh release with a new install script,
+or a new dependency from a new publisher (event-stream 3.3.6 added flatmap-stream).
 A fresh release alone (20) is reported but does not fail. Dev dependencies get no
 discount here: CI installs them and runs their install scripts. The text of a new
 install script is shown with control characters stripped, so it cannot inject
 terminal escape sequences.
 
+A publisher that is a trusted publisher (OIDC from a CI workflow) does not count as a
+new account: moving to it is a hardening. The provenance repository and workflow are
+read from the attestation the registry links to; deepwatch does not verify its
+signature (npm does that when the version is published).
+
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
-the abbreviated packument for the comparison, and only uploads within the cooldown
-get the full packument for an exact publish time. Results are cached by tarball URL,
+the abbreviated packument for the comparison, plus both attestations when both
+versions have provenance; only uploads within the cooldown get the full packument for
+an exact publish time and the publishers. Results are cached by tarball URL,
 since a published version never changes, so a repeat scan makes almost no registry
 requests. Packages are checked on the registry they were resolved from; a private
 registry that refuses access is listed in a warning, not flagged. pnpm, Yarn 2+ and
 Bun do not record the registry of a package, so npmjs is assumed: when npmjs has
 no package of that name at all (a private package), that is a warning too, and only
 a missing version of a package npmjs knows counts as removed. Only the fields
-above are kept; maintainer names and e-mails are never stored.
+above are kept: dependency names, the provenance repository and workflow, and whether
+the publisher is new, but never maintainer or publisher names and e-mails.
 
 ## Lockfile checks
 
@@ -217,7 +228,7 @@ fails the step with exit code `2` instead of passing it unchecked.
 | Advisories | [OSV](https://osv.dev) API | `querybatch`, then details per advisory |
 | Exploited in the wild | [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) JSON | falls back to the `cisagov/kev-data` mirror |
 | Exploit probability | [EPSS](https://www.first.org/epss/) daily CSV | today's file and the one from 30 days earlier, for the trend |
-| Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated packument, cached in `registry.json` |
+| Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
 
 KEV and EPSS are kept in `.deepwatch-cache/` (about 8 MB) and re-downloaded after
 24 hours. A download is checked before it replaces the cache; if it fails, the old

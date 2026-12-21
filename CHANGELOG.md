@@ -18,6 +18,11 @@ the score, the report format or exit-code policies; a patch version does not.
   `$npm_config_registry`, are read too.
 - Each signal in the JSON report has a stable `code`, and the summary counts
   `lockfileIssues`.
+- Hijack signals: a new dependency in a patch or minor release (+25), the first release
+  by an npm account that published no earlier version (+25, within the cooldown; a
+  trusted publisher does not count), provenance from another repository or workflow
+  than the previous version (+30). Only a yes/no is kept about the publisher, never a
+  name.
 
 ### Changed
 
@@ -25,6 +30,7 @@ the score, the report format or exit-code policies; a patch version does not.
   another URL passed with a "not checked" warning, or was checked as if it were the
   package it claimed to be.
 - A URL with a lockfile problem is not requested by the registry check.
+- The registry cache format is version 2: cached registry facts are fetched once more.
 - Text from the lockfile, the registry and advisories is printed without control,
   zero-width or bidi characters: in the table, the CSV, warnings and errors.
 

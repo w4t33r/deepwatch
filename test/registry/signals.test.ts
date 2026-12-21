@@ -62,6 +62,57 @@ describe('hijackSignals', () => {
   });
 });
 
+describe('takeover signals from dependencies, publisher and provenance', () => {
+  it('flags a dependency added in a patch or minor release, and names it', () => {
+    const facts: RegistryFacts = {
+      current: v({ version: '3.3.6', dependencies: ['flatmap-stream', 'through'] }),
+      previous: v({ version: '3.3.5', dependencies: ['through'] }),
+    };
+    assert.deepEqual(texts(facts), ['new dependency since 3.3.5: flatmap-stream +25']);
+  });
+
+  it('lets a breaking release add dependencies', () => {
+    const bump = (from: string, to: string) =>
+      texts({ current: v({ version: to, dependencies: ['x'] }), previous: v({ version: from }) });
+    assert.deepEqual(bump('1.4.0', '2.0.0'), []);
+    assert.deepEqual(bump('0.1.0', '0.2.0'), []);
+    assert.deepEqual(bump('0.1.0', '0.1.1'), ['new dependency since 0.1.0: x +25']);
+    assert.deepEqual(texts({ current: v({ dependencies: ['x'] }) }), [], 'a first release has no previous');
+  });
+
+  it('names three new dependencies and counts the rest', () => {
+    const facts = { current: v({ version: '1.0.1', dependencies: ['a', 'b', 'c', 'd', 'e'] }), previous: v() };
+    assert.deepEqual(texts(facts), ['new dependency since 1.0.0: a, b, c and 2 more +25']);
+  });
+
+  it('flags the first release by an npm account', () => {
+    const facts = { newPublisher: true, current: v({ version: '1.0.1' }), previous: v() };
+    assert.deepEqual(texts(facts), ['first release by this npm account +25']);
+  });
+
+  it('flags provenance from another repository or workflow', () => {
+    const from = (repository: string, workflow = '.github/workflows/release.yml') => ({ repository, workflow });
+    const facts: RegistryFacts = {
+      current: v({ version: '1.0.1', provenance: true, provenanceSource: from('github.com/evil/fork') }),
+      previous: v({ provenance: true, provenanceSource: from('github.com/acme/lib') }),
+    };
+    assert.deepEqual(texts(facts), [
+      'built from github.com/evil/fork (.github/workflows/release.yml); 1.0.0 came from github.com/acme/lib (.github/workflows/release.yml) +30',
+    ]);
+    const same = { ...facts, current: v({ version: '1.0.1', provenance: true, provenanceSource: from('github.com/acme/lib') }) };
+    assert.deepEqual(texts(same), []);
+  });
+
+  it('fails suspect on the event-stream pattern: a new dependency from a new publisher', () => {
+    const facts: RegistryFacts = {
+      newPublisher: true,
+      current: v({ version: '3.3.6', dependencies: ['flatmap-stream'] }),
+      previous: v({ version: '3.3.5' }),
+    };
+    assert.equal(signalScore(hijackSignals(facts, NOW, 72)), 50);
+  });
+});
+
 describe('preview', () => {
   it('strips terminal escapes and control characters, and shortens', () => {
     assert.equal(preview('\u001b[31mcurl x | sh\u0007\n\tdone'), '[31mcurl x | sh done');

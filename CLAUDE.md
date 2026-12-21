@@ -52,7 +52,9 @@ Pipeline: `cli.ts` → `main.ts` → `scan.ts` → `report.ts`
   - an abbreviated packument only for uploads within 30 days;
   - a full packument only within the cooldown.
 
-  Results are cached in `<cache-dir>/registry.json`, keyed by tarball URL (bump `CACHE_VERSION` if the shape changes). Only the listed fields are kept: never store maintainer names or e-mails. If the lockfile names no registry (pnpm, Yarn 2+, Bun) and npmjs has no such package at all, that is a warning (likely a private package), not a removal.
+  Recent uploads also get dependency names (for `new-dependency`) and, when both versions have provenance, their attestations (repository and workflow, for `provenance-source-changed`). Uploads within the cooldown get the full packument, where `_npmUser` is compared in memory for `new-publisher`; only the boolean is stored.
+
+  Results are cached in `<cache-dir>/registry.json`, keyed by tarball URL (bump `CACHE_VERSION` if the shape changes). Only the listed fields are kept: never store maintainer or publisher names or e-mails. If the lockfile names no registry (pnpm, Yarn 2+, Bun) and npmjs has no such package at all, that is a warning (likely a private package), not a removal.
 - **`intel/`**: `cache.ts` downloads the KEV JSON (CISA, then a GitHub mirror) and EPSS daily CSVs (current and about 30 days back, for the trend). Downloads are validated, then written via a temp file and rename, with a 24 h TTL. A failed download falls back to the cache with a warning. `--offline` reads only the cache, and a missing cache is an error.
 - **`score.ts`** holds advisory points, the dev discount (not applied to malware or KEV), `--fail-on` policies and `SUSPECT_THRESHOLD`. Hijack signal points are `SIGNAL_POINTS` in `registry/signals.ts`. Every point must carry a `Reason` text, because the WHY column and the JSON list each one.
 - **`http.ts`** is the only network layer: `fetchJson` / `fetchBytes` / `fetchHead`, with a timeout, retries on network errors, 429 and 5xx, and failures turned into `ServiceError`. Use `pool.ts` `mapLimit` for bounded concurrency.

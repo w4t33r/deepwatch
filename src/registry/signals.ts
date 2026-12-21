@@ -143,12 +143,16 @@ function laterSignals(facts: RegistryFacts): Signal[] {
     });
   }
 
+  // A risky command the previous version had too is shown, but adds nothing: it is not
+  // what changed, and counting it would fail every fresh release of such a package.
   const risky = facts.riskyScripts ?? [];
   if (risky.length > 0) {
+    const describe = (r: (typeof risky)[number]) =>
+      `${clean(r.hook, 20)} "${preview(r.command)}" (${r.why}${r.unchanged ? `, unchanged since ${clean(r.unchanged, 40)}` : ''})`;
     signals.push({
       code: 'risky-install-script',
-      text: `install script ${risky.map((r) => `${clean(r.hook, 20)} "${preview(r.command)}" (${r.why})`).join(', ')}`,
-      points: SIGNAL_POINTS.riskyInstallScript,
+      text: `install script ${risky.map(describe).join(', ')}`,
+      points: risky.some((r) => r.unchanged === undefined) ? SIGNAL_POINTS.riskyInstallScript : 0,
     });
   }
 

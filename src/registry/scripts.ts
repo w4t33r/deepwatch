@@ -11,6 +11,8 @@ export interface RiskyScript {
   command: string;
   /** What about it is risky, e.g. "pipes a download into a shell". */
   why: string;
+  /** The previous version that had the very same command: nothing new, no points. */
+  unchanged?: string;
 }
 
 /** What inline code (`node -e "..."`) must mention to count: plain `require('./x')` does not. */

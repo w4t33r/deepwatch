@@ -268,7 +268,7 @@ export async function manifestSpecs(lockfile: string, warnings: string[]): Promi
 export async function manifestDeps(
   lockfile: string,
   warnings: string[],
-): Promise<{ specs: string[]; names: string[] }> {
+): Promise<{ specs: string[]; names: string[]; pairs: Array<{ name: string; spec: string }> }> {
   const file = join(dirname(lockfile), 'package.json');
   let manifest: unknown;
   try {
@@ -277,11 +277,12 @@ export async function manifestDeps(
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       warnings.push(`cannot read ${file}: ${(err as Error).message}`);
     }
-    return { specs: [], names: [] };
+    return { specs: [], names: [], pairs: [] };
   }
-  if (typeof manifest !== 'object' || manifest === null) return { specs: [], names: [] };
+  if (typeof manifest !== 'object' || manifest === null) return { specs: [], names: [], pairs: [] };
   const specs: string[] = [];
   const names: string[] = [];
+  const pairs: Array<{ name: string; spec: string }> = [];
   for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
     const deps = (manifest as Record<string, unknown>)[field];
     if (typeof deps !== 'object' || deps === null) continue;
@@ -289,9 +290,10 @@ export async function manifestDeps(
       if (typeof spec !== 'string') continue;
       specs.push(spec);
       names.push(realName(name, spec));
+      pairs.push({ name, spec });
     }
   }
-  return { specs, names };
+  return { specs, names, pairs };
 }
 
 function signal(code: SignalCode, text: string, points: number, url?: string): Signal {

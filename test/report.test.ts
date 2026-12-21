@@ -76,7 +76,7 @@ it('shows hijack signals first, then advisory reasons, in WHY and CSV', () => {
   );
   assert.match(text, /1 with hijack signals, 1 at --fail-on score >= 40: FAIL/);
   const row = renderCsv(report([flagged])).split('\r\n')[1] ?? '';
-  assert.ok(row.endsWith(',60,"published 3 h ago +20; new install script: postinstall ""node setup.js"" +40"'), row);
+  assert.ok(row.endsWith(',60,"published 3 h ago +20; new install script: postinstall ""node setup.js"" +40",'), row);
 });
 
 it('prints names and reasons from outside without escapes or bidi characters', () => {

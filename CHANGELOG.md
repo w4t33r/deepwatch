@@ -32,6 +32,12 @@ the score, the report format or exit-code policies; a patch version does not.
   popular names from npm-high-impact; 0.62% of legitimate high-impact packages are
   flagged.
 
+- Each finding names the project's direct dependencies it comes in through
+  (`introducedBy`, at most 5, and `introducedByCount`), from the lockfile's dependency
+  graph in every format; a direct dependency names itself. The action block shows it as
+  `via`, and the advice says which direct dependency to upgrade, or to override the
+  package in. CSV has a new last column, `introduced_by`.
+
 ### Fixed
 
 - `npm:4.3.4` in a Yarn 2+ lockfile is a range, not an alias: the package keeps its name.

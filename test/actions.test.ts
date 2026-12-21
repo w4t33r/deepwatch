@@ -158,3 +158,24 @@ describe('shellQuote', () => {
     assert.equal(shellQuote("it's $(x)"), `'it'\\''s $(x)'`);
   });
 });
+
+describe('advice for a package that comes in through something else', () => {
+  const malware = advisory({ id: 'MAL-2026-1', malicious: true, score: 100, severity: undefined });
+  it('names what pulls a transitive package in, and how to force a fix', () => {
+    const [a] = planActions(report([finding({ fix: '1.0.2', introducedBy: ['app-kit@3.0.0', 'tool@1.0.0'], introducedByCount: 7 })]));
+    assert.equal(a?.via, 'comes in through app-kit@3.0.0, tool@1.0.0 and 5 more');
+    assert.match(a?.steps[0] ?? '', /^Upgrade to 1\.0\.2: upgrade app-kit@3\.0\.0, tool@1\.0\.0 and 5 more to a release that pulls it in, or force it with npm overrides/);
+    const [m] = planActions(report([finding({ malicious: true, advisories: [malware], introducedBy: ['app-kit@3.0.0'], introducedByCount: 1 })]));
+    assert.equal(m?.steps[0], 'Do not install it. Remove it: upgrade or drop app-kit@3.0.0, which pulls it in.');
+  });
+
+  it('says a direct dependency is one, and keeps the general advice without a graph', () => {
+    const [d] = planActions(report([finding({ malicious: true, advisories: [malware], introducedBy: ['pkg@1.0.1'], introducedByCount: 1 })]));
+    assert.equal(d?.via, 'a direct dependency');
+    assert.equal(d?.steps[0], 'Do not install it. Remove it: take it out of package.json.');
+    const [n] = planActions(report([finding({ fix: '1.0.2' })]));
+    assert.equal(n?.via, undefined);
+    assert.equal(n?.steps[0], 'Upgrade to 1.0.2.');
+  });
+});
+

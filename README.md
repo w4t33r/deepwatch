@@ -52,9 +52,10 @@ ACTION REQUIRED: 2 package(s)
 
 MALWARE  flatmap-stream@0.1.1 (dev)
   at   node_modules/flatmap-stream
+  via  comes in through event-stream@3.3.6
   why  GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious Package in flatmap-stream, https://osv.dev/vulnerability/GHSA-9x64-5r7x-2q53
        version removed from the npm registry
-  do   Do not install it. Remove it: upgrade or drop the package that depends on it.
+  do   Do not install it. Remove it: upgrade or drop event-stream@3.3.6, which pulls it in.
        Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.
 
 MALWARE  ua-parser-js@0.7.29
@@ -75,7 +76,12 @@ Below the table, `ACTION REQUIRED` says what to do about each package that meets
 `LOCKFILE` (an entry that fetches something else; with the `git log` command that finds
 the change), `HIJACK?` (a likely takeover; pin the previous version and `npm diff`
 against it), `EXPLOITED` (in CISA KEV) and `VULNERABLE`. Commands quote what came from
-the lockfile, so they are safe to paste.
+the lockfile, so they are safe to paste. `via` names the direct dependencies of the
+project that a package comes in through (or says it is one), from the lockfile's
+dependency graph, so the advice says which of your own dependencies to upgrade, or to
+override the package in. The JSON report has them as `introducedBy` (at most 5, with
+`introducedByCount`), the CSV as `introduced_by`. Yarn 1 records no roots of its own:
+there they come from the `package.json` next to the lockfile.
 
 In a terminal, failing rows, the action block and the verdict are colored. `NO_COLOR`
 turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal, as in CI

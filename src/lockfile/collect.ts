@@ -30,6 +30,21 @@ export interface LockfileData {
   specs: Set<string>;
   /** Names of the project's own dependencies (the real names behind npm aliases). */
   directNames: Set<string>;
+  /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
+  graph?: DepGraphData;
+}
+
+/** A lockfile's dependency graph between entries, by `Entry.path`. */
+export interface DepGraphData {
+  /** Entries the project depends on directly (lockfile roots and workspaces). */
+  roots: string[];
+  /** An entry (or workspace folder) to the entries it depends on. */
+  edges: Map<string, string[]>;
+  /**
+   * `name@spec` -> entry, for formats whose roots come from package.json (Yarn 1 records
+   * none of its own): the caller adds those roots.
+   */
+  bySpec?: Map<string, string>;
 }
 
 /**
@@ -42,6 +57,12 @@ export class PackageCollector {
   readonly #entries: Entry[] = [];
   readonly #specs = new Set<string>();
   readonly #direct = new Set<string>();
+  #graph: DepGraphData | undefined;
+
+  /** Set the dependency graph, once the parser has read every entry. */
+  graph(graph: DepGraphData): void {
+    this.#graph = graph;
+  }
 
   add(e: Entry): void {
     this.#entries.push(e);
@@ -102,6 +123,7 @@ export class PackageCollector {
       entries: [...this.#entries],
       specs: new Set(this.#specs),
       directNames: new Set(this.#direct),
+      ...(this.#graph && { graph: this.#graph }),
     };
   }
 }

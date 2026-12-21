@@ -75,6 +75,7 @@ export function renderActions(actions: readonly Action[], c: Paint = paint(false
       '',
       `${tint(a.kind, c)(c.bold(ACTION_LABELS[a.kind]))}  ${a.pkg}`,
       ...block('at', a.at === '-' ? [] : [a.at]),
+      ...block('via', a.via ? [a.via] : []),
       ...block('why', a.why),
       ...block('do', a.steps),
     );
@@ -117,6 +118,7 @@ const CSV_HEADER = [
   'reasons',
   'hijack_score',
   'signals',
+  'introduced_by',
 ];
 
 /** One row per flagged package; advisory ids, reasons and signals are joined with "; ". */
@@ -139,6 +141,7 @@ export function renderCsv(report: Report): string {
       formatReasons(f.reasons),
       f.hijackScore,
       formatReasons(f.signals),
+      (f.introducedBy ?? []).join('; '),
     ].map((v) => csvCell(String(v)));
   });
   return [CSV_HEADER, ...rows].map((r) => r.join(',')).join('\r\n') + '\r\n';

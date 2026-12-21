@@ -198,6 +198,8 @@ describe('scan with the typosquat check', () => {
       report.findings.map((f) => `${f.name}: ${f.signals.map((s) => `${s.code} ${s.text} +${s.points}`).join('; ')}`),
       ['crossenv: typosquat name looks like the popular cross-env (only separators differ) +30'],
     );
+    assert.deepEqual(report.findings[0]?.introducedBy, ['crossenv@6.1.1'], 'a direct dependency lists itself');
+    assert.equal(report.findings[0]?.introducedByCount, 1);
   });
 });
 

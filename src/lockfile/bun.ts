@@ -76,6 +76,13 @@ export function readBunLockfile(text: string): LockfileData {
   const keys = Object.keys(packages);
   const reach = classify({ roots, edges }, keys);
   const out = new PackageCollector();
+  out.graph({
+    roots: [...new Set([...roots.prod, ...roots.dev, ...roots.optional])],
+    edges: new Map(keys.map((key) => {
+      const e = edges(key);
+      return [key, [...e.deps, ...e.optional]];
+    })),
+  });
   for (const ws of Object.values(workspaces)) {
     if (isObj(ws)) for (const field of DEP_FIELDS) out.specsOf(ws[field]);
   }

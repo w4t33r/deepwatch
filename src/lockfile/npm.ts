@@ -1,6 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { PackageCollector, type LockfileData } from './collect.ts';
+import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
 
 /** The fields of a `packages` entry that deepwatch reads. */
 interface NpmLockEntry {
@@ -55,6 +55,7 @@ export function readNpmLockfile(text: string): LockfileData {
   }
 
   const out = new PackageCollector();
+  out.graph(npmGraph(packages));
   for (const [path, raw] of Object.entries(packages)) {
     if (!isObject(raw)) {
       throw new InputError(`package-lock.json: entry "${path}" is not an object`);
@@ -89,6 +90,41 @@ export function readNpmLockfile(text: string): LockfileData {
     });
   }
   return out.data();
+}
+
+/**
+ * The graph by install path, resolved the way Node finds a module: `node_modules/<dep>`
+ * below the dependent, then below each folder above it. A workspace link points to its
+ * folder; the root's and the workspace folders' dependencies are the roots.
+ */
+function npmGraph(packages: Record<string, unknown>): DepGraphData {
+  const edges = new Map<string, string[]>();
+  const roots: string[] = [];
+  const resolve = (from: string, name: string): string | undefined => {
+    let dir = from;
+    for (;;) {
+      const candidate = `${dir === '' ? '' : `${dir}/`}${NODE_MODULES}${name}`;
+      if (candidate in packages) return candidate;
+      if (dir === '') return undefined;
+      const at = dir.lastIndexOf(`/${NODE_MODULES}`);
+      // Up one level: `a/node_modules/b` -> `a`; `node_modules/a` or a workspace folder -> the root.
+      dir = at !== -1 ? dir.slice(0, at) : '';
+    }
+  };
+  for (const [path, raw] of Object.entries(packages)) {
+    if (!isObject(raw)) continue;
+    if (raw['link'] === true && typeof raw['resolved'] === 'string') {
+      edges.set(path, [raw['resolved']]);
+      continue;
+    }
+    const own = nameFromPath(path) === undefined;
+    const fields = own ? DEP_FIELDS : DEP_FIELDS.filter((f) => f !== 'devDependencies');
+    const deps = fields.flatMap((f) => (isObject(raw[f]) ? Object.keys(raw[f]) : []));
+    const found = [...new Set(deps)].flatMap((name) => resolve(path, name) ?? []);
+    edges.set(path, found);
+    if (own) roots.push(...found);
+  }
+  return { roots: [...new Set(roots)], edges };
 }
 
 /** `node_modules/a/node_modules/@s/b` -> `@s/b`; undefined for the root and workspace folders. */

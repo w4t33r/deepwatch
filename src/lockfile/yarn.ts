@@ -1,6 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
-import { PackageCollector, type LockfileData } from './collect.ts';
+import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
 import { isGitSpec, realName, splitNameSpec } from './spec.ts';
 import { parseYaml, type YamlValue } from './yaml.ts';
 
@@ -29,6 +29,8 @@ interface ClassicEntry {
   line: number;
   specs: string[];
   fields: Map<string, string>;
+  /** `dependencies` and `optionalDependencies`: name -> range. */
+  deps: Map<string, string>;
 }
 
 function parseClassic(text: string): LockfileData {
@@ -36,7 +38,9 @@ function parseClassic(text: string): LockfileData {
     throw new InputError('yarn.lock: neither a Yarn 1 lockfile ("# yarn lockfile v1") nor a Yarn 2+ one');
   }
   const out = new PackageCollector();
-  for (const entry of classicEntries(text)) {
+  const entries = [...classicEntries(text)];
+  out.graph(specGraph(entries.map((e) => ({ path: e.specs.join(', '), specs: e.specs, deps: e.deps }))));
+  for (const entry of entries) {
     const first = entry.specs[0] as string;
     const parsed = splitNameSpec(first);
     const version = entry.fields.get('version');
@@ -61,6 +65,7 @@ function parseClassic(text: string): LockfileData {
 /** Entries are a header line of specs at column 0, then `  field value` lines. */
 function* classicEntries(text: string): Generator<ClassicEntry> {
   let current: ClassicEntry | undefined;
+  let section: string | undefined;
   const lines = text.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i] as string;
@@ -68,17 +73,43 @@ function* classicEntries(text: string): Generator<ClassicEntry> {
     if (!raw.startsWith(' ')) {
       if (current) yield current;
       if (!raw.endsWith(':')) throw new InputError(`yarn.lock: line ${i + 1}: expected an entry header`);
-      current = { line: i + 1, specs: splitSpecs(raw.slice(0, -1), i + 1), fields: new Map() };
+      current = { line: i + 1, specs: splitSpecs(raw.slice(0, -1), i + 1), fields: new Map(), deps: new Map() };
+      section = undefined;
       continue;
     }
     if (!current) throw new InputError(`yarn.lock: line ${i + 1}: field outside an entry`);
-    // Only the entry's own two-space fields matter; deeper lines list its dependencies.
+    // The entry's own two-space fields; four-space lines list a dependency section.
     if (raw.startsWith('  ') && !raw.startsWith('   ')) {
+      section = /^ {2}(\S+):$/.exec(raw)?.[1];
       const m = /^ {2}(\S+)\s+(.+)$/.exec(raw);
       if (m) current.fields.set(m[1] as string, unquote(m[2] as string, i + 1));
+    } else if (section === 'dependencies' || section === 'optionalDependencies') {
+      const m = /^ {4}(\S+)\s+(.+)$/.exec(raw);
+      if (m) current.deps.set(unquote(m[1] as string, i + 1), unquote(m[2] as string, i + 1));
     }
   }
   if (current) yield current;
+}
+
+/**
+ * The graph of a yarn.lock: an entry's dependency `name` + `range` is the entry whose
+ * header lists `name@range`. `roots` are the workspace entries' dependencies (Yarn 2+);
+ * Yarn 1 has none, and the caller looks package.json's up in `bySpec`.
+ */
+function specGraph(
+  entries: ReadonlyArray<{ path: string; specs: readonly string[]; deps: ReadonlyMap<string, string>; workspace?: boolean }>,
+): DepGraphData {
+  const bySpec = new Map<string, string>();
+  for (const e of entries) for (const spec of e.specs) bySpec.set(spec, e.path);
+  const find = (name: string, range: string) => bySpec.get(`${name}@${range}`) ?? bySpec.get(`${name}@npm:${range}`);
+  const edges = new Map<string, string[]>();
+  const roots: string[] = [];
+  for (const e of entries) {
+    const found = [...e.deps].flatMap(([name, range]) => find(name, range) ?? []);
+    edges.set(e.path, found);
+    if (e.workspace) roots.push(...found);
+  }
+  return { roots: [...new Set(roots)], edges, bySpec };
 }
 
 function splitSpecs(header: string, line: number): string[] {
@@ -112,6 +143,19 @@ function parseBerry(text: string): LockfileData {
   const doc = parseYaml(text, 'yarn.lock');
   if (!isObj(doc)) throw new InputError('yarn.lock: top level is not a mapping');
   const out = new PackageCollector();
+  const graphEntries: Array<{ path: string; specs: string[]; deps: Map<string, string>; workspace: boolean }> = [];
+  for (const [key, info] of Object.entries(doc)) {
+    if (key === '__metadata' || !isObj(info)) continue;
+    const deps = new Map<string, string>();
+    for (const field of ['dependencies', 'optionalDependencies']) {
+      const d = info[field];
+      if (isObj(d)) for (const [n, v] of Object.entries(d)) if (typeof v === 'string') deps.set(n, v);
+    }
+    const resolution = typeof info['resolution'] === 'string' ? info['resolution'] : '';
+    const workspace = splitNameSpec(resolution)?.spec.startsWith('workspace:') === true;
+    graphEntries.push({ path: key, specs: key.split(/,\s*/), deps, workspace });
+  }
+  out.graph(specGraph(graphEntries));
   for (const [key, info] of Object.entries(doc)) {
     if (key === '__metadata') continue;
     if (!isObj(info)) throw new InputError(`yarn.lock: entry "${key}" is not a mapping`);

@@ -116,6 +116,17 @@ function parseV9(doc: Obj, out: PackageCollector): void {
   // Without snapshots (an unusual lockfile) every package is reported as prod.
   const nodes = Object.keys(snapshots).length > 0 ? Object.keys(snapshots) : Object.keys(packages);
   const reach = classify({ roots, edges }, nodes);
+  // Entries are keyed without peer suffixes: so is the graph.
+  const graphEdges = new Map<string, string[]>();
+  for (const node of nodes) {
+    const e = edges(node);
+    const key = stripPeers(node);
+    graphEdges.set(key, [...new Set([...(graphEdges.get(key) ?? []), ...[...e.deps, ...e.optional].map(stripPeers)])]);
+  }
+  out.graph({
+    roots: [...new Set([...roots.prod, ...roots.dev, ...roots.optional].map(stripPeers))],
+    edges: graphEdges,
+  });
   for (const node of nodes) {
     const key = stripPeers(node);
     const info = packages[key];
@@ -127,6 +138,33 @@ function parseV9(doc: Obj, out: PackageCollector): void {
 
 function parseV6(doc: Obj, out: PackageCollector): void {
   const packages = obj(doc['packages'], 'packages');
+  const ref = (name: string, dep: YamlValue | undefined) => {
+    const v = isObj(dep) ? dep['version'] : dep;
+    const id = typeof v === 'string' ? nodeId(name, v.replace(/^\//, '')) : undefined;
+    return id === undefined ? undefined : stripPeers(id);
+  };
+  const graphEdges = new Map<string, string[]>();
+  for (const [key, info] of Object.entries(packages)) {
+    if (!isObj(info)) continue;
+    const deps = [info['dependencies'], info['optionalDependencies']].flatMap((d) =>
+      isObj(d) ? Object.entries(d).flatMap(([n, v]) => ref(n, v) ?? []) : [],
+    );
+    graphEdges.set(stripPeers(key.replace(/^\//, '')), deps);
+  }
+  const roots: string[] = [];
+  const importers = isObj(doc['importers']) ? Object.values(doc['importers']) : [];
+  for (const importer of [doc, ...importers]) {
+    if (!isObj(importer)) continue;
+    for (const field of IMPORTER_FIELDS) {
+      const deps = importer[field];
+      if (!isObj(deps)) continue;
+      for (const [n, v] of Object.entries(deps)) {
+        const node = ref(n, v);
+        if (node !== undefined) roots.push(node);
+      }
+    }
+  }
+  out.graph({ roots: [...new Set(roots)], edges: graphEdges });
   for (const [key, info] of Object.entries(packages)) {
     if (!isObj(info)) throw new InputError(`pnpm-lock.yaml: package "${key}" is not a mapping`);
     addPackage(out, stripPeers(key.replace(/^\//, '')), info, info['dev'] === true, info['optional'] === true);

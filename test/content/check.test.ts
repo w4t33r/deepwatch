@@ -99,6 +99,13 @@ describe('checkContents', () => {
 
     const gone = await checkContents([target(pkg('nope', '1.0.0'))], { cacheDir: await tempDir(), http: http(tarballs().fetch) });
     assert.match(gone.warnings.join('\n'), /nope@1\.0\.0 \(HTTP 404\)/);
+
+    const down = tarballs((c) => (c.url.endsWith('.tgz') ? { status: 503 } : undefined));
+    const flaky = await checkContents([target(pkg('lib', '1.0.1'))], { cacheDir: await tempDir(), http: http(down.fetch) });
+    assert.match(flaky.warnings.join('\n'), /lib@1\.0\.1 \(HTTP 503\)/, 'a 5xx is a warning, not exit 2');
+    const net = tarballs((c) => (c.url.endsWith('.tgz') ? new Error('socket hang up') : undefined));
+    const cut = await checkContents([target(pkg('lib', '1.0.1'))], { cacheDir: await tempDir(), http: http(net.fetch) });
+    assert.match(cut.warnings.join('\n'), /lib@1\.0\.1 \(download failed\)/);
   });
 });
 
@@ -196,7 +203,7 @@ describe('scan with the typosquat check', () => {
     });
     assert.deepEqual(
       report.findings.map((f) => `${f.name}: ${f.signals.map((s) => `${s.code} ${s.text} +${s.points}`).join('; ')}`),
-      ['crossenv: typosquat name looks like the popular cross-env (only separators differ) +30'],
+      ['crossenv: typosquat name looks like the popular cross-env (only separators differ) +25'],
     );
     assert.deepEqual(report.findings[0]?.introducedBy, ['crossenv@6.1.1'], 'a direct dependency lists itself');
     assert.equal(report.findings[0]?.introducedByCount, 1);

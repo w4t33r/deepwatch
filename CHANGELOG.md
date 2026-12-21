@@ -10,7 +10,8 @@ the score, the report format or exit-code policies; a patch version does not.
 ### Added
 
 - Hijack signals: an install command that fetches and runs something, decodes a payload
-  or runs inline code that reaches out (+30, new or not); the first release in more
+  or runs inline code that reaches out (+30 when new or changed since the previous
+  version, shown with no points when it is not); the first release in more
   than a year (+20); two or more other release versions within 24 hours (+15). The
   last two are looked up within the cooldown.
 

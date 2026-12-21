@@ -244,9 +244,16 @@ export async function lookup(
     docs.scripts.current = await installHooks(base, pkg.name, pkg.version, opts);
     if (!previous?.hasInstallScript) facts.newScripts = docs.scripts.current;
     const risky = riskyScripts(docs.scripts.current);
-    if (risky.length > 0) facts.riskyScripts = risky;
+    if (risky.length > 0) {
+      // Only a risky command that is new or changed counts: compare with the previous version.
+      if (previous?.hasInstallScript) {
+        docs.scripts.previous = await hooksIfReadable(base, pkg.name, previous.version, opts);
+        for (const r of risky) if (docs.scripts.previous?.[r.hook] === r.command) r.unchanged = previous.version;
+      }
+      facts.riskyScripts = risky;
+    }
   }
-  if (deep && previous?.hasInstallScript) {
+  if (deep && previous?.hasInstallScript && docs.scripts.previous === undefined) {
     docs.scripts.previous = await installHooks(base, pkg.name, previous.version, opts);
   }
 
@@ -356,6 +363,21 @@ export function daysSinceLastRelease(time: Readonly<Record<string, unknown>>, ve
     if (!Number.isNaN(at) && at < t0 && at > last) last = at;
   }
   return last === -Infinity ? undefined : Math.floor((t0 - last) / DAY_MS);
+}
+
+/** installHooks, or undefined when the registry will not serve that manifest (4xx). */
+async function hooksIfReadable(
+  base: string,
+  name: string,
+  version: string,
+  opts: RegistryOptions,
+): Promise<Record<string, string> | undefined> {
+  try {
+    return await installHooks(base, name, version, opts);
+  } catch (err) {
+    if (err instanceof ServiceError && err.status !== undefined && err.status < 500) return undefined;
+    throw err;
+  }
 }
 
 /** The install hooks of one version, from its manifest. */

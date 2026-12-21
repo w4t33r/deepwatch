@@ -19,6 +19,11 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      # A version bump publishes on merge (release.yml): its CHANGELOG section must be there.
+      - name: CHANGELOG has a section for the package.json version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          grep -qF "## [$version]" CHANGELOG.md || { echo "CHANGELOG.md has no ## [$version] section" >&2; exit 1; }
       # deepwatch checks its own lockfile before anything is installed.
       - run: node src/cli.ts scan package-lock.json
       - run: npm ci

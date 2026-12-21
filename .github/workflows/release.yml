@@ -1,18 +1,67 @@
 name: Release
 
-# Push a tag vX.Y.Z that matches package.json to publish that version to npm.
-# Publishing uses npm trusted publishing (OIDC): no npm token is stored anywhere.
+# On every push to main: when the version in package.json is not on npm yet, run the
+# checks, publish it, then tag it vX.Y.Z with a GitHub release made from its CHANGELOG
+# section. Merging a pull request that bumps the version is all a release takes; any
+# other push publishes nothing. Publishing uses npm trusted publishing (OIDC): no npm
+# token is stored anywhere. Keep this file's name: the trusted publisher on npm names it.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch: # re-run a release that failed, from main
 
-permissions:
-  contents: read
-  id-token: write # npm trusted publishing and provenance
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  publish:
+  version:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Is this version on npm already?
+        id: check
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if out="$(npm view "$name@$version" version 2>&1)"; then
+            if [ "$out" != "$version" ]; then
+              echo "unexpected answer from npm view: $out" >&2
+              exit 1
+            fi
+            echo "$name@$version is on npm already: nothing to publish"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$out" | grep -q 'E404'; then
+            echo "$name@$version is not on npm yet: publishing it"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            # A registry outage must not look like "not published yet".
+            echo "$out" >&2
+            exit 1
+          fi
+
+  publish:
+    needs: version
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,23 +71,38 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false # never cache in a release build
-      - name: Tag matches package.json
-        run: |
-          version="v$(node -p "require('./package.json').version")"
-          if [ "$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match package.json $version" >&2
-            exit 1
-          fi
+      - name: CHANGELOG has a section for this version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: grep -qF "## [$VERSION]" CHANGELOG.md || { echo "CHANGELOG.md has no ## [$VERSION] section" >&2; exit 1; }
       - run: node src/cli.ts scan package-lock.json
       - run: npm ci
       - run: npm run check
       - run: npm run build
       - run: npm run check-pack
-      - name: Publish, unless this version is on npm already
+      - run: npm publish --access public
+
+  github-release:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the tag and the GitHub release; no dependency is installed here
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag vX.Y.Z and create the release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          id="$(node -p "require('./package.json').name")@$(node -p "require('./package.json').version")"
-          if npm view "$id" version >/dev/null 2>&1; then
-            echo "$id is already on npm: nothing to publish"
-          else
-            npm publish --access public
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "release v$VERSION exists already"
+            exit 0
           fi
+          # The section from "## [X.Y.Z]" to the next "## [" or the link list at the end.
+          awk -v head="## [$VERSION]" \
+            'index($0, head) == 1 { on = 1; next } on && (/^## \[/ || /^\[[^]]*\]: /) { exit } on' \
+            CHANGELOG.md > notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file notes.md

@@ -9,7 +9,8 @@ import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec } from './lockfile/spec.ts';
-import { allowedRegistries, lockfileSignals, manifestSpecs, normalizeBase } from './lockfile/tamper.ts';
+import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase } from './lockfile/tamper.ts';
+import { checkConfusion } from './registry/confusion.ts';
 import {
   asScanned,
   lookup,
@@ -20,6 +21,7 @@ import {
   type RegistryFacts,
 } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
+import { typosquatSignal } from './registry/typosquat.ts';
 import { renderActions } from './report.ts';
 import { buildFindings, type FailOn, type Finding, type Reason } from './score.ts';
 import { clean } from './text.ts';
@@ -143,10 +145,14 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
 
   const http = opts.http && { http: opts.http };
   const registryOpts = { cacheDir: opts.cacheDir, now: now(), cooldownHours, ...http };
-  const [osv, found] = await Promise.all([
+  // As the lockfile records it, unless that URL is not to be trusted. Only npmjs is asked.
+  const locked = lock?.pkg?.resolved !== undefined && !lock.signals.some(isUrlSignal) ? lock.pkg : pkg;
+  const [osv, found, confusion] = await Promise.all([
     queryOsv([{ name, version }], { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...http }),
     lookupSafely(pkg, { ...registryOpts, deep: true }),
+    checkConfusion([locked], { cacheDir: opts.cacheDir, privateScopes: lock?.privateScopes ?? [], ...http }),
   ]);
+  warnings.push(...confusion.warnings);
   const facts = typeof found.facts === 'object' ? found.facts : undefined;
   let status: Inspection['registry']['status'] = facts?.removed ? 'removed' : facts ? 'published' : 'not-found';
   if (found.facts === 'no-access') status = 'no-access';
@@ -177,7 +183,15 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   // A name the registry never had was not removed: no registry signal for it.
   const scanned = facts && status !== 'unknown-package' ? asScanned(facts, now(), cooldownHours) : undefined;
   const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
-  const signals: Signal[] = [...(lock?.signals ?? []), ...registrySignals];
+  // A scan checks the names the project chose: here the one asked about, unless the
+  // lockfile says it only came in through another package.
+  const squat = lock?.pkg && !lock.direct.has(name) ? undefined : typosquatSignal(name);
+  const signals: Signal[] = [
+    ...(lock?.signals ?? []),
+    ...(confusion.signals.get(id) ?? []),
+    ...registrySignals,
+    ...(squat ? [squat] : []),
+  ];
   // The same rule as a scan, so the verdict stays the same; a tampered lockfile URL is never fetched.
   let contents: Inspection['contents'] = { checked: false, note: 'turned off (--no-content)' };
   if (opts.content !== false) {
@@ -253,7 +267,8 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
   warnings.push(...parsed.warnings);
   const config = await allowedRegistries(path, [], env);
   warnings.push(...config.warnings);
-  const specs = new Set([...parsed.specs, ...(await manifestSpecs(path, warnings))]);
+  const manifest = await manifestDeps(path, warnings);
+  const specs = new Set([...parsed.specs, ...manifest.specs]);
   const entries = parsed.entries.filter((e) => `${e.name}@${e.version}` === id);
   if (entries.length === 0) warnings.push(`${id} is not in ${path}`);
   return {
@@ -265,6 +280,8 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
       dev: e.dev,
       optional: e.optional,
     })),
+    direct: new Set([...parsed.directNames, ...manifest.names]),
+    privateScopes: config.privateScopes,
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
     signals: lockfileSignals(parsed.entries, specs, config.registries, parsed.direct).get(id) ?? [],
   };

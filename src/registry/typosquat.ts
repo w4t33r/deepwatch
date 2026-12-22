@@ -1,3 +1,5 @@
+import { clean } from '../text.ts';
+import type { Signal } from '../types.ts';
 import { POPULAR } from './popular.ts';
 
 /**
@@ -78,6 +80,14 @@ export function typosquatOf(name: string, index: PopularIndex = (defaultIndex ??
     }
   }
   return undefined;
+}
+
+/** The signal for a name that imitates a popular package, or undefined. */
+export function typosquatSignal(name: string): Signal | undefined {
+  const squat = typosquatOf(name);
+  if (!squat) return undefined;
+  const text = `name looks like the popular ${clean(squat.target, 60)} (${squat.how})`;
+  return { code: 'typosquat', text, points: TYPOSQUAT_POINTS };
 }
 
 function plain(name: string): string {

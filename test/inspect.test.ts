@@ -7,6 +7,7 @@ import { after, describe, it } from 'node:test';
 import { InputError } from '../src/errors.ts';
 import { inspect, parseSpec, renderInspection, type InspectOptions, type Inspection } from '../src/inspect.ts';
 import { main, type Deps } from '../src/main.ts';
+import { scan } from '../src/scan.ts';
 import { fakeFetch, type Call, type Reply } from './helpers/fake-fetch.ts';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
@@ -169,6 +170,62 @@ describe('inspect', () => {
     assert.equal(result.failed, true);
     assert.ok(net.calls.every((c) => !c.url.includes('@evil')));
     assert.match(renderInspection(result), /\nLockfile .*package-lock\.json\n  node_modules\/lib\n    https:\/\/registry\.npmjs\.org\/@evil\/lib/);
+  });
+});
+
+describe('inspect and scan', () => {
+  const PRIVATE = 'https://npm.corp.example';
+  /** The signals of `name@version` in a scan of `lockfile`, and from inspecting it with that lockfile. */
+  async function both(id: string, packages: Record<string, unknown>, npmrc = '', net = () => registry(3)) {
+    const dir = await tempDir();
+    const lockfile = join(dir, 'package-lock.json');
+    await writeFile(lockfile, JSON.stringify({ lockfileVersion: 3, packages }));
+    await writeFile(join(dir, '.npmrc'), npmrc);
+    const report = await scan({
+      lockfile,
+      failOn: 'suspect',
+      cacheDir: join(dir, 'cache'),
+      osvUrl: OSV,
+      http: { fetch: net().fetch, attempts: 1, backoffMs: 0 },
+      now: () => NOW,
+      env: {},
+    });
+    const finding = report.findings.find((f) => `${f.name}@${f.version}` === id);
+    const result = await run(id, net(), { lockfile, ...(npmrc && { registry: PRIVATE }) });
+    const codes = (f: { signals: Array<{ code: string }> } | undefined) => f?.signals.map((s) => s.code) ?? [];
+    assert.deepEqual(codes(result.finding), codes(finding));
+    assert.equal(result.finding?.score, finding?.score);
+    return codes(finding);
+  }
+  const locked = (name: string, version: string, base = NPM) => ({
+    version,
+    resolved: `${base}/${name}/-/${name.slice(name.lastIndexOf('/') + 1)}-${version}.tgz`,
+    integrity: 'sha512-x',
+  });
+  /** lodahs on npmjs and @corp/tool on the private registry, both uploaded long ago; npmjs has another @corp/tool. */
+  const old = () => registry(3, (c) => {
+    if (!c.url.includes('lodahs') && !c.url.includes('@corp')) return undefined;
+    if (c.url.startsWith(`${NPM}/@corp`)) return c.method === 'HEAD' ? { status: 404 } : { body: { 'dist-tags': { latest: '9.0.0' } } };
+    const uploaded = hoursAgo(24 * 400);
+    if (c.method === 'HEAD') return { headers: { 'last-modified': uploaded.toUTCString() } };
+    return { body: { versions: { '1.0.0': { version: '1.0.0', dist: {} } }, time: { '1.0.0': uploaded.toISOString() } } };
+  });
+
+  it('agree on a takeover', async () => {
+    const codes = await both('lib@1.0.1', { '': { dependencies: { lib: '^1.0.0' } }, 'node_modules/lib': locked('lib', '1.0.1') });
+    assert.ok(codes.includes('new-install-script'));
+  });
+
+  it('agree on a typosquat, which counts only for what the project chose', async () => {
+    const direct = { '': { dependencies: { lodahs: '^1.0.0' } }, 'node_modules/lodahs': locked('lodahs', '1.0.0') };
+    assert.deepEqual(await both('lodahs@1.0.0', direct, '', old), ['typosquat']);
+    assert.deepEqual(await both('lodahs@1.0.0', { ...direct, '': {} }, '', old), []);
+    assert.deepEqual((await run('lodahs@1.0.0', old())).finding?.signals.map((s) => s.code), ['typosquat'], 'without a lockfile');
+  });
+
+  it('agree on dependency confusion', async () => {
+    const packages = { '': { dependencies: { '@corp/tool': '^1.0.0' } }, 'node_modules/@corp/tool': locked('@corp/tool', '1.0.0', PRIVATE) };
+    assert.deepEqual(await both('@corp/tool@1.0.0', packages, `@corp:registry=${PRIVATE}`, old), ['public-name-clash']);
   });
 });
 

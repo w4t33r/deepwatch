@@ -33,6 +33,8 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Fixed
 
+- `inspect` now checks for typosquatting and dependency confusion, as a scan does. It
+  could pass a version that a scan fails.
 - pnpm: a URL written as the `version` of a direct dependency counted as asked for by the
   project, though pnpm does not compare it with `package.json`. Only the specifier counts.
 - An alias of a package whose name starts with `v` or a digit (`npm:vue@3`) was read as a

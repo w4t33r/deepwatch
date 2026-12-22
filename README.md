@@ -117,6 +117,7 @@ with exit code `2` rather than risk a package going unread.
 | `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](#accepted-risk)) |
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
+| `--sarif <file>` | findings for GitHub code scanning (see [Code scanning](#code-scanning)) |
 | `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
 | `--no-content` | do not download suspicious tarballs to compare their contents |
 | `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default the user's cache folder (see [Data sources and cache](#data-sources-and-cache)) |
@@ -440,6 +441,31 @@ registry and advisories is escaped: it cannot start a workflow command or put li
 images or HTML in the summary. `--no-github` turns both off; `--github` turns the
 annotations on outside GitHub Actions.
 
+### Code scanning
+
+`--sarif <file>` writes the findings as SARIF 2.1.0. GitHub shows them in the Security tab
+and on the pull request, and follows each one until it is fixed:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v7
+  - run: npx deepwatch-cli@0.4.0 scan --sarif deepwatch.sarif
+  - uses: github/codeql-action/upload-sarif@v4
+    if: always() && hashFiles('deepwatch.sarif') != ''
+    with:
+      sarif_file: deepwatch.sarif
+```
+
+`always()` uploads the file when the scan fails, too; a scan that ends with exit code `2`
+writes none. An alert is one problem of one package: an advisory, or a signal. It is an
+error when it meets `--fail-on` and a warning otherwise. Registry signals that add up to
+less than 50 are left out, since they come and go with every release, and so is what the
+allowlist accepts. Private repositories need GitHub Code Security for code scanning; the
+annotations and the step summary work without it.
+
 ## Data sources and cache
 
 | Data | Source | Notes |
@@ -459,10 +485,6 @@ KEV and EPSS (about 8 MB) are re-downloaded after 24 hours. A download is checke
 it replaces the cache; if it fails, the old cache is used and the report says so.
 KEV/EPSS are loaded only when an advisory has a CVE, so a clean lockfile needs no cache
 at all.
-
-## Planned
-
-- SARIF output.
 
 ## Versions and releases
 

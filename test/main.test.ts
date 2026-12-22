@@ -342,6 +342,13 @@ describe('deepwatch scan', () => {
     assert.equal((await readdir(xdg)).length > 0 || process.platform === 'darwin', true);
   });
 
+  it('writes --sarif, also when the scan fails', async () => {
+    const file = join(await tempDir(), 'deepwatch.sarif');
+    assert.equal((await run(['scan', LOCK, '--sarif', file])).code, 1);
+    const { runs } = JSON.parse(await readFile(file, 'utf8')) as { runs: Array<{ results: Array<{ level: string; message: { text: string } }> }> };
+    assert.ok(runs[0]?.results.some((r) => r.level === 'error' && r.message.text.startsWith('flatmap-stream@0.1.1 (dev): ')));
+  });
+
   it('takes accepted risk from --allowlist, and only from there', async () => {
     const file = join(await tempDir(), 'allow.json');
     const id = 'GHSA-35jh-r3h4-6jhm';

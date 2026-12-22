@@ -12,6 +12,7 @@ import { paint } from './color.ts';
 import { annotations, stepSummary } from './github.ts';
 import { inspect, inspectSummary, renderInspection } from './inspect.ts';
 import { renderCsv, renderTable, summaryLine } from './report.ts';
+import { toSarif } from './sarif.ts';
 import { scan, type Report } from './scan.ts';
 import { parseFailOn } from './score.ts';
 import { clean } from './text.ts';
@@ -60,6 +61,7 @@ Options for scan:
                        day do not fail the scan (malware always does)
   --json <file>        write the full report as JSON; "-" prints it to stdout
   --csv <file>         write one row per flagged package as CSV
+  --sarif <file>       write the findings as SARIF, for GitHub code scanning
   --offline            take KEV and EPSS from the cache only (OSV and the
                        registry are still queried)
   --no-content         do not download the tarballs of suspicious versions to
@@ -129,6 +131,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
       registry: { type: 'string', multiple: true },
       json: { type: 'string' },
       csv: { type: 'string' },
+      sarif: { type: 'string' },
       offline: { type: 'boolean', default: false },
       content: { type: 'boolean', default: true },
       'cache-dir': { type: 'string' },
@@ -168,6 +171,11 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
   }
   if (values.csv) await writeOutput(values.csv, renderCsv(report));
   const env = deps.env ?? process.env;
+  if (values.sarif) {
+    const { sarif, leftOut } = toSarif(report, env['GITHUB_WORKSPACE'] ?? process.cwd(), process.cwd());
+    await writeOutput(values.sarif, `${JSON.stringify(sarif, null, 2)}\n`);
+    if (leftOut > 0) io.stderr(`${warn} ${leftOut} finding(s) did not fit in the SARIF file: see the JSON report\n`);
+  }
   if (values.github ?? env['GITHUB_ACTIONS'] === 'true') await reportToGithub(report, io, env);
   return report.failed ? EXIT.fail : EXIT.pass;
 }

@@ -9,6 +9,8 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Added
 
+- `--sarif <file>`: the findings as SARIF 2.1.0 for GitHub code scanning, one alert per
+  advisory or signal of a package.
 - `--allowlist <file>` for `scan` and `inspect`: accepted risk, as exact versions with the
   advisories or signals it is about, a reason and a last day. It stays in the report
   (`allowed`), and does not fail the scan. Malware cannot be allowed.

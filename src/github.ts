@@ -35,8 +35,7 @@ export interface Annotations {
  * outside it gets annotations without a file.
  */
 export function annotations(report: Report, workspace: string, cwd: string): Annotations {
-  const rel = relative(workspace, resolve(cwd, report.lockfile));
-  const file = rel === '' || rel.startsWith('..') || isAbsolute(rel) ? undefined : rel.split(sep).join('/');
+  const file = repoPath(report.lockfile, workspace, cwd);
   const errors = report.findings.filter((f) => f.failing);
   const warnings = report.findings.filter((f) => !f.failing);
   const lines = [
@@ -44,6 +43,12 @@ export function annotations(report: Report, workspace: string, cwd: string): Ann
     ...warnings.slice(0, ANNOTATION_LIMIT).map((f) => warningAnnotation(f, file)),
   ];
   return { lines, leftOut: report.findings.length - lines.length };
+}
+
+/** The lockfile's path from the repository root, with `/`; undefined when it is outside. */
+export function repoPath(lockfile: string, workspace: string, cwd: string): string | undefined {
+  const rel = relative(workspace, resolve(cwd, lockfile));
+  return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? undefined : rel.split(sep).join('/');
 }
 
 function errorAnnotation(f: Finding, lockfile: string, file: string | undefined): string {

@@ -1,6 +1,8 @@
+import { existsSync } from 'node:fs';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
+import { defaultCacheDir, OLD_CACHE_DIR } from './cache-dir.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel } from './intel/cache.ts';
@@ -59,7 +61,8 @@ Options for scan:
                        registry are still queried)
   --no-content         do not download the tarballs of suspicious versions to
                        compare their contents (they are never run either way)
-  --cache-dir <dir>    cache folder (KEV, EPSS, registry). Default: .deepwatch-cache
+  --cache-dir <dir>    cache folder (KEV, EPSS, registry). Default: deepwatch in the
+                       cache folder of the user, such as ~/.cache/deepwatch
   --no-github          in GitHub Actions, no annotations and no step summary
                        (they are on there; --github turns them on elsewhere)
   --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
@@ -72,8 +75,6 @@ Options for inspect: --fail-on, --cooldown, --json, --offline, --no-content,
 
 Exit codes: 0 pass, 1 findings at --fail-on, 2 error (no verdict).
 `;
-
-const DEFAULT_CACHE = '.deepwatch-cache';
 
 export async function main(argv: readonly string[], io: Io, deps: Deps = {}): Promise<number> {
   const [command, ...rest] = argv;
@@ -127,7 +128,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
       csv: { type: 'string' },
       offline: { type: 'boolean', default: false },
       content: { type: 'boolean', default: true },
-      'cache-dir': { type: 'string', default: DEFAULT_CACHE },
+      'cache-dir': { type: 'string' },
       'osv-url': { type: 'string' },
     },
   });
@@ -140,7 +141,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     cooldownHours,
     registries: values.registry ?? [],
     env: deps.env ?? process.env,
-    cacheDir: values['cache-dir'],
+    cacheDir: cacheDirOf(values['cache-dir'], io, deps),
     offline: values.offline,
     content: values.content,
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
@@ -197,7 +198,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
       json: { type: 'string' },
       offline: { type: 'boolean', default: false },
       content: { type: 'boolean', default: true },
-      'cache-dir': { type: 'string', default: DEFAULT_CACHE },
+      'cache-dir': { type: 'string' },
       'osv-url': { type: 'string' },
     },
   });
@@ -208,7 +209,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     spec: positionals[0] as string,
     failOn: parseFailOn(values['fail-on']),
     cooldownHours: parseCooldown(values.cooldown),
-    cacheDir: values['cache-dir'],
+    cacheDir: cacheDirOf(values['cache-dir'], io, deps),
     offline: values.offline,
     content: values.content,
     env: deps.env ?? process.env,
@@ -233,6 +234,20 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
   return result.failed ? EXIT.fail : EXIT.pass;
 }
 
+/** `--cache-dir`, or the user's cache folder: with a word about a cache left where it used to be. */
+function cacheDirOf(option: string | undefined, io: Io, deps: Deps): string {
+  if (option !== undefined) return option;
+  const dir = defaultCacheDir(deps.env ?? process.env);
+  if (existsSync(OLD_CACHE_DIR)) {
+    const warn = paint(io.color?.stderr ?? false).yellow('warning:');
+    io.stderr(
+      `${warn} ${OLD_CACHE_DIR} in this folder is no longer used: the cache is now ${dir}. ` +
+        `Delete the old one, cache the new folder in CI, or pass --cache-dir\n`,
+    );
+  }
+  return dir;
+}
+
 function parseCooldown(value: string): number {
   const hours = Number(value);
   if (!/^\d+$/.test(value) || hours < 1 || hours > 24 * 30) {
@@ -244,10 +259,11 @@ function parseCooldown(value: string): number {
 async function runUpdate(args: readonly string[], io: Io, deps: Deps): Promise<number> {
   const { values } = parseArgs({
     args: [...args],
-    options: { 'cache-dir': { type: 'string', default: DEFAULT_CACHE } },
+    options: { 'cache-dir': { type: 'string' } },
   });
+  const cacheDir = cacheDirOf(values['cache-dir'], io, deps);
   const intel = await loadIntel(new Set(), {
-    cacheDir: values['cache-dir'],
+    cacheDir,
     force: true,
     ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
@@ -262,7 +278,7 @@ async function runUpdate(args: readonly string[], io: Io, deps: Deps): Promise<n
   const past = intel.epssPast ? `, trend from ${intel.epssPast.scoreDate}` : ', no trend data';
   io.stdout(
     `KEV ${intel.kev.version} (${intel.kev.entries.size} CVEs), ` +
-      `EPSS ${intel.epss.scoreDate} (${intel.epss.rows} CVEs${past}) -> ${values['cache-dir']}\n`,
+      `EPSS ${intel.epss.scoreDate} (${intel.epss.rows} CVEs${past}) -> ${cacheDir}\n`,
   );
   return EXIT.pass;
 }

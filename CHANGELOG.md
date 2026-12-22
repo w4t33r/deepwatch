@@ -19,6 +19,10 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Changed
 
+- The cache is now in the user's cache folder (`~/.cache/deepwatch` on Linux) instead of
+  `.deepwatch-cache` in the scanned one, where a pull request could commit a cache that
+  hides a malicious version. In CI, change the path of the cache step, or pass
+  `--cache-dir`. A leftover `.deepwatch-cache` is reported and not read.
 - Newly obfuscated code is worth 30 points instead of 25, so with a fresh release it
   fails `--fail-on suspect`: a takeover that adds no install script used to pass at 45.
 - The content check follows install code all the way: through `npm run`, `cd`, `node .`,

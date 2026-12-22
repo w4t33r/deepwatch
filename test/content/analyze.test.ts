@@ -78,6 +78,55 @@ describe('analyzeContents', () => {
     assert.match(analyzeContents(now, before, undefined)[1]?.text ?? '', /new executable since 1\.0\.0: bin\/new \(ELF\)$/);
   });
 
+  describe('code kept out of sight', () => {
+    const PAYLOAD = "global['_V']='8';global['r']=require;(function(){})()";
+    const INVISIBLE = String.fromCodePoint(...Array.from({ length: 40 }, (_, i) => 0xe0100 + i));
+    const release = (version: string, index: string | undefined, scripts = {}) =>
+      contents(version, { 'package.json': pkgJson(scripts), ...(index !== undefined && { 'index.js': index }) });
+    const signals = (now: string, before: string | undefined) => analyzeContents(release('1.0.1', now), release('1.0.0', before), undefined);
+
+    it('is flagged behind a wide gap, in the middle of a line or at its start', () => {
+      for (const gap of [' '.repeat(600), '\t'.repeat(200), '\u00a0'.repeat(200)]) {
+        for (const start of ["require('./a');", '']) {
+          const [signal, ...rest] = signals(`// lib\n${start}${gap}${PAYLOAD}\n`, `// lib\n${start}\n`);
+          assert.equal(signal?.code, 'obfuscated-code');
+          assert.equal(signal?.points, 30);
+          assert.match(signal?.text ?? '', /new since 1\.0\.0: index\.js:2 "global\['_V'\].*" \(after \d00 spaces\)$/);
+          assert.deepEqual(rest, []);
+        }
+      }
+    });
+
+    it('is flagged in invisible characters, which the report does not print', () => {
+      const [signal] = signals(`x();\neval(decode(\`${INVISIBLE}\`))`, 'x();');
+      assert.equal(signal?.text, 'obfuscated code new since 1.0.0: index.js:2 "eval(decode(`" (invisible characters)');
+    });
+
+    it('is flagged in a new file, in a file that was obfuscated another way, and in a first release that runs it at install', () => {
+      assert.equal(signals(`a${' '.repeat(300)}b`, undefined).length, 1);
+      assert.match(signals(`${OBFUSCATED}${' '.repeat(300)}${PAYLOAD}`, OBFUSCATED)[0]?.text ?? '', /after 300 spaces/);
+      const first = release('1.0.0', `a();${' '.repeat(300)}${PAYLOAD}`, { postinstall: 'node index.js' });
+      assert.deepEqual(codes(first), ['obfuscated-code +30']);
+      assert.deepEqual(codes(release('1.0.0', `a();${' '.repeat(300)}${PAYLOAD}`)), [], 'not run at install, nothing to compare with');
+    });
+
+    it('is not what ordinary text has', () => {
+      const flag = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}';
+      const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}\ufe0f';
+      for (const text of [`\ufeff${' '.repeat(100)}deep();`, `a();${' '.repeat(5000)}\n${' '.repeat(5000)}`, `a();${'\n'.repeat(500)}b();`, `'${flag.repeat(9)}${family.repeat(9)}'`]) {
+        assert.deepEqual(signals(text, ''), [], JSON.stringify(text.slice(0, 40)));
+      }
+      const hidden = `a();${' '.repeat(300)}b();`;
+      assert.deepEqual(signals(`${hidden}\nc();`, hidden), [], 'it was there before');
+    });
+
+    it('is looked for in linear time, without running out of stack', () => {
+      const start = performance.now();
+      for (const text of [' '.repeat(2e7), `a${' '.repeat(1e7)}\n`, `a${' '.repeat(1e7)}b`, '\u200b'.repeat(5e6), `${' '.repeat(149)}a`.repeat(3e4), `${'\u200b'.repeat(15)}a`.repeat(3e5)]) signals(text, '');
+      assert.ok(performance.now() - start < 5000);
+    });
+  });
+
   it('prints what comes from the package safely', () => {
     const now = contents('1.0.1', { 'package.json': pkgJson({ postinstall: 'node x.js' }), 'x.js': `// \u001b[2J\u202e\n${STEALER}` });
     const [signal] = analyzeContents(now, contents('1.0.0', { 'package.json': pkgJson() }), { hasInstallScript: true });

@@ -49,6 +49,23 @@ const DECODE = /Buffer\.from\([^)]{0,200}['"](?:base64|hex)['"]|\batob\s*\(|Stri
 /** javascript-obfuscator names everything `_0x` + hex; minifiers do not. */
 const OBFUSCATOR_NAME = /\b_0x[0-9a-f]{4,6}\b/gi;
 const OBFUSCATOR_MIN = 20;
+/**
+ * Code pushed out of sight, past the edge of an editor or a diff: 150 spaces or more with
+ * code after them. The length is fixed, and `wideGap` walks the rest: an open-ended
+ * `{150,}` overflows the regular expression stack on a file with millions of spaces. The
+ * lookbehind tries each run once, from its start.
+ */
+const GAP_START = /(?<![^\S\r\n])[^\S\r\n]{150}/g;
+const NOT_SPACE = /[\S\r\n]/g;
+/**
+ * Characters that show nothing: zero-width ones, variation selectors, tags, Hangul
+ * fillers. Text has a few (an emoji has one or two, a flag six); a long run is data,
+ * which a short decoder turns into code.
+ */
+const INVISIBLE_CLASS =
+  '[\\u034f\\u115f\\u1160\\u180b-\\u180f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e0fff}]';
+const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu');
+const INVISIBLE_RUN = new RegExp(`(?<!${INVISIBLE_CLASS})${INVISIBLE_CLASS}{16}`, 'u');
 
 const JS = /\.(?:c|m)?js$/;
 
@@ -56,6 +73,8 @@ interface Evidence {
   file: string;
   line: number;
   snippet: string;
+  /** How the code is kept out of sight, if it is. */
+  note?: string;
 }
 
 /** Content signals for `current`, compared with `previous` (absent for a first release). */
@@ -155,12 +174,37 @@ function capabilities({ name, text, shell }: Source): Map<Capability, Evidence> 
   }
   const ev = EVAL.exec(text);
   if (ev && DECODE.test(text)) out.set('decode-eval', evidence(name, text, ev.index));
-  const obf = [...text.matchAll(OBFUSCATOR_NAME)];
-  if (obf.length >= OBFUSCATOR_MIN) out.set('obfuscated', evidence(name, text, obf[0]?.index ?? 0));
+  const [obfuscated] = obfuscation(name, text).values();
+  if (obfuscated) out.set('obfuscated', obfuscated);
   return out;
 }
 
-/** Changed or new JS files with obfuscator names: install-time ones only for a first release. */
+/** Each way `text` hides what it does, with where: obfuscator names, or code out of sight. */
+function obfuscation(file: string, text: string): Map<string, Evidence> {
+  const out = new Map<string, Evidence>();
+  const names = [...text.matchAll(OBFUSCATOR_NAME)];
+  if (names.length >= OBFUSCATOR_MIN) out.set('names', evidence(file, text, names[0]?.index ?? 0));
+  const gap = wideGap(text);
+  if (gap) out.set('gap', { ...evidence(file, text, gap.end), note: `after ${gap.end - gap.start} spaces` });
+  const invisible = INVISIBLE_RUN.exec(text);
+  if (invisible) out.set('invisible', { ...evidence(file, text, invisible.index), note: 'invisible characters' });
+  return out;
+}
+
+/** The first run of 150 spaces or more that has code after it on the same line. */
+function wideGap(text: string): { start: number; end: number } | undefined {
+  GAP_START.lastIndex = 0;
+  for (let m = GAP_START.exec(text); m; m = GAP_START.exec(text)) {
+    NOT_SPACE.lastIndex = GAP_START.lastIndex;
+    const next = NOT_SPACE.exec(text);
+    if (!next) return undefined;
+    if (next[0] !== '\n' && next[0] !== '\r') return { start: m.index, end: next.index };
+    GAP_START.lastIndex = next.index;
+  }
+  return undefined;
+}
+
+/** Changed or new JS files obfuscated in a way they were not: install-time ones only for a first release. */
 function obfuscatedFiles(current: Contents, previous: Contents | undefined): Evidence[] {
   const out: Evidence[] = [];
   if (!previous) {
@@ -171,11 +215,12 @@ function obfuscatedFiles(current: Contents, previous: Contents | undefined): Evi
     if (!JS.test(path)) continue;
     const before = previous.files.get(path);
     if (before && Buffer.compare(Buffer.from(before), Buffer.from(data)) === 0) continue;
-    const text = readText(data);
-    const hits = [...text.matchAll(OBFUSCATOR_NAME)];
-    if (hits.length < OBFUSCATOR_MIN) continue;
-    if (before && [...readText(before).matchAll(OBFUSCATOR_NAME)].length >= OBFUSCATOR_MIN) continue;
-    out.push(evidence(path, text, hits[0]?.index ?? 0));
+    const found = obfuscation(path, readText(data));
+    if (found.size === 0) continue;
+    const known = before ? obfuscation(path, readText(before)) : undefined;
+    const added = [...found].find(([kind]) => !known?.has(kind));
+    if (!added) continue;
+    out.push(added[1]);
     if (out.length === 3) break;
   }
   return out;
@@ -185,9 +230,9 @@ function evidence(file: string, text: string, index: number): Evidence {
   const line = text.slice(0, index).split('\n').length;
   const lineStart = text.lastIndexOf('\n', index - 1) + 1;
   const from = Math.max(lineStart, index - 30);
-  return { file, line, snippet: clean(text.slice(from, index + 50), 80) };
+  return { file, line, snippet: clean(text.slice(from, index + 50).replace(INVISIBLE, ''), 80) };
 }
 
 function where(e: Evidence): string {
-  return `${clean(e.file, 80)}:${e.line} "${e.snippet}"`;
+  return `${clean(e.file, 80)}:${e.line} "${e.snippet}"${e.note ? ` (${e.note})` : ''}`;
 }

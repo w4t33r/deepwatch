@@ -178,7 +178,7 @@ telling when each one came out takes the full packument, which is only read with
 | --- | --- |
 | The version was removed from the npm registry (npm removes malware) | +60 |
 | A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
-| An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), new or changed since the previous version | +30 |
+| An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), or runs or installs a package that is not in the lockfile (`npx`, `pnpm dlx`, `npm install <name>`), new or changed since the previous version | +30 |
 | No provenance, while the previous version had it | +30 |
 | Provenance names another repository or workflow than the previous version's | +30 |
 | The first release by an npm account that published no earlier version (within the cooldown) | +25 |
@@ -238,18 +238,23 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | --- | --- |
 | The tarball does not match the lockfile's integrity hash | +60 |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | +50 |
-| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, or starts to both run commands and use the network | +40 |
+| Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | +40 |
+| A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | +40 |
 | A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | +30 |
 | A new executable (ELF, Mach-O, Windows PE) | +25 |
 
 Code run at install time is what the install hooks name (`node install.js`,
 `sh setup.sh`, inline `node -e`, another script through `npm run`), and every file of the
-package that this code loads or starts, all the way down. When a hook names a file that
+package that this code loads or starts, all the way down. A package with a `binding.gyp`
+needs no install script: npm builds it with node-gyp (npm 12 only when allowed), and
+reading that file already runs the commands in it. deepwatch follows those too, unless
+`package.json` has `"gypfile": false`. Scripts in other languages (Python, Ruby,
+TypeScript) are searched as text. When a hook names a file that
 is not in the package or is a compiled program, or its code loads more than 2,000 files,
 a warning says so. The checks compare it with the previous version, so a package that
 has always downloaded its binary at install time (esbuild, sharp) is not flagged, while
-one that starts reading `~/.npmrc` is. A first release is judged on its own: only reading credentials
-and evaluating decoded code count there. Each finding names the file and line.
+one that starts reading `~/.npmrc` is. A first release is judged on its own: what counts there is
+reading credentials, evaluating decoded code, editor settings and self-deletion. Each finding names the file and line.
 Obfuscated code in a release within the cooldown fails `--fail-on suspect` (30 + 20) even
 without an install script: it runs as soon as something loads the package.
 

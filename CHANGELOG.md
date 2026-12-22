@@ -17,6 +17,14 @@ the score, the report format or exit-code policies; a patch version does not.
 - The GitHub step summary draws how each failing package gets into the project: a Mermaid
   diagram, which GitHub renders itself, with the shortest chain from a direct dependency.
   The JSON report has the chain as `introducedPath`.
+- `binding.gyp` is read: npm builds a package that has one without any install script, and
+  the commands in the file run then, as in the Phantom Gyp worm of June 2026. The code they
+  start is checked like any install script, and a payload in the file itself is the new
+  signal `risky-build-file` (+40).
+- Install-time code that starts writing editor or AI agent settings which run commands, or
+  deletes its own file, counts for `install-capability-added` (+40).
+- `risky-install-script` (+30) also covers a hook that runs or installs a package that is
+  not in the lockfile (`npx`, `pnpm dlx`, `bunx`, `npm install <name>`).
 
 ### Changed
 
@@ -28,7 +36,10 @@ the score, the report format or exit-code policies; a patch version does not.
 - Code hidden from a reader counts as obfuscated (`obfuscated-code`, +30): code that
   follows 150 or more spaces on its line (after nothing but indentation, only a long line), as in the @react-native-aria takeover of June
   2025, and data in runs of invisible Unicode characters, as in @aifabrix/miso-client
-  4.7.2. Both passed at 20 to 40 points. The content cache format is version 3.
+  4.7.2. Both passed at 20 to 40 points.
+- Install scripts in Python, Ruby, Perl, PHP, Deno and tsx are searched as text, and named
+  in a warning when they are not in the package. They were skipped without a word.
+- The cache formats are version 4 (content) and 5 (registry): cached versions are read again.
 
 ## [0.4.0] - 2026-12-22
 

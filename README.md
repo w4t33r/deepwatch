@@ -220,15 +220,19 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | The tarball does not match the lockfile's integrity hash | +60 |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | +50 |
 | Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, or starts to both run commands and use the network | +40 |
-| A new or changed file with javascript-obfuscator names (`_0x1a2b`) | +25 |
+| A new or changed file with javascript-obfuscator names (`_0x1a2b`) | +30 |
 | A new executable (ELF, Mach-O, Windows PE) | +25 |
 
-Code run at install time is the files the install hooks name (`node install.js`,
-`sh setup.sh`, inline `node -e`) and the local files they `require` or `import`. The
-checks compare it with the previous version, so a package that has always downloaded
-its binary at install time (esbuild, sharp) is not flagged, while one that starts
-reading `~/.npmrc` is. A first release is judged on its own: only reading credentials
+Code run at install time is what the install hooks name (`node install.js`,
+`sh setup.sh`, inline `node -e`, another script through `npm run`), and every file of the
+package that this code loads or starts, all the way down. When a hook names a file that
+is not in the package or is a compiled program, or its code loads more than 2,000 files,
+a warning says so. The checks compare it with the previous version, so a package that
+has always downloaded its binary at install time (esbuild, sharp) is not flagged, while
+one that starts reading `~/.npmrc` is. A first release is judged on its own: only reading credentials
 and evaluating decoded code count there. Each finding names the file and line.
+Obfuscated code in a release within the cooldown fails `--fail-on suspect` (30 + 20) even
+without an install script: it runs as soon as something loads the package.
 
 Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside
 the package, and a gzip bomb or an archive with too many entries is refused with a

@@ -117,6 +117,8 @@ const CONTENT_CODES: ReadonlySet<string> = new Set([
   'install-capability-added',
   'obfuscated-code',
   'risky-build-file',
+  'runtime-capability-added',
+  'disguised-file',
   'new-binary',
   'content-integrity-mismatch',
 ]);

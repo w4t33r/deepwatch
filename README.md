@@ -240,8 +240,10 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | +50 |
 | Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, writes editor or AI agent settings that run commands (`.claude/settings`, `.vscode/tasks.json`), deletes its own file, or starts to both run commands and use the network | +40 |
 | A `binding.gyp` with a payload: a command that hides its output and prints a made-up file name, Python that reaches for the system, or text spelled in character codes | +40 |
+| Code that runs when the package is loaded newly does one of the things below; two or more at once | +30; +50 |
+| A new `.js` file that is not JavaScript source: a compiled program, binary data, or a script written as thousands of character codes next to `eval` | +30 |
 | A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | +30 |
-| A new executable (ELF, Mach-O, Windows PE) | +25 |
+| A new executable (ELF, Mach-O, Windows PE) not named `.js` | +25 |
 
 Code run at install time is what the install hooks name (`node install.js`,
 `sh setup.sh`, inline `node -e`, another script through `npm run`), and every file of the
@@ -257,6 +259,26 @@ one that starts reading `~/.npmrc` is. A first release is judged on its own: wha
 reading credentials, evaluating decoded code, editor settings and self-deletion. Each finding names the file and line.
 Obfuscated code in a release within the cooldown fails `--fail-on suspect` (30 + 20) even
 without an install script: it runs as soon as something loads the package.
+
+npm 12 no longer runs install scripts by default, so attackers put the payload into code
+that runs on `import`. Any package may use the network, so for that code deepwatch looks
+only for what an honest release rarely starts doing, in new and changed `.js` files, and
+only counts what no file of the previous version did:
+
+- runs decoded or downloaded code (`eval(atob(...))`, `new Function('require', ...)`,
+  `.then(eval)`, `base64 --decode` in a shell command);
+- starts a Node process that outlives it (`detached`);
+- reads tokens or credentials;
+- contacts an address malware uses: Telegram bots, webhook.site, raw pastes and gists,
+  IPFS, tunnels, public blockchain nodes, a bare public IP address, the Bun download;
+- sends requests to a domain that the previous version did not mention, when the address
+  is written in the call (`fetch("https://...")`);
+- writes editor or AI agent settings that run commands, or ships such a file;
+- deletes itself.
+
+A first release has nothing to compare with, so only decoded code, those addresses and
+self-deletion count there. A single one fails a release within the cooldown (30 + 20). On the
+latest releases of 909 popular packages none of these rules fires.
 
 Tarballs are read in memory: nothing is extracted to disk, paths cannot point outside
 the package, and a gzip bomb or an archive with too many entries is refused with a

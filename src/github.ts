@@ -17,6 +17,9 @@ import { clean } from './text.ts';
 export const ANNOTATION_LIMIT = 10;
 /** Rows in the summary's findings table; the rest are counted. */
 const TABLE_LIMIT = 50;
+/** Failing packages in the diagram, and packages drawn of one chain: more is unreadable. */
+const DIAGRAM_LIMIT = 10;
+const CHAIN_LIMIT = 8;
 
 export interface Annotations {
   /** Workflow command lines, `::error ...` and `::warning ...`. */
@@ -93,6 +96,7 @@ export function stepSummary(report: Report, leftOut = 0): string {
   ];
   const actions = planActions(report);
   if (actions.length > 0) out.push('', '### Action required', ...actions.flatMap(actionMarkdown));
+  out.push(...diagram(report));
   if (report.findings.length > 0) {
     out.push(
       '',
@@ -123,6 +127,75 @@ export function stepSummary(report: Report, leftOut = 0): string {
   ];
   out.push('', `_${notes.join('. ')}_`, '');
   return out.join('\n');
+}
+
+/**
+ * How the failing packages get into the project, as a Mermaid flowchart, which GitHub
+ * draws itself: the shortest chain to each. Empty when no chain is known.
+ */
+export function diagram(report: Report): string[] {
+  const known = report.findings.filter((f) => f.failing && f.introducedPath && f.introducedPath.length > 0);
+  if (known.length === 0) return [];
+  const drawn = known.slice(0, DIAGRAM_LIMIT);
+  const byId = new Map(report.findings.map((f) => [`${f.name}@${f.version}`, f]));
+  const nodes = new Map<string, string>();
+  const lines = new Set<string>();
+  const failing: string[] = [];
+  const node = (id: string): string => {
+    const old = nodes.get(id);
+    if (old !== undefined) return old;
+    const n = `n${nodes.size}`;
+    nodes.set(id, n);
+    const f = byId.get(id);
+    const label = [mermaid(clean(id, 60))];
+    if (f?.failing) label.push(`${ACTION_LABELS[actionFor(f, report.lockfile).kind]}, score ${f.score}`);
+    else if (f) label.push(`score ${f.score}`);
+    lines.add(`  ${n}["${label.join('<br/>')}"]`);
+    if (f?.failing) failing.push(n);
+    return n;
+  };
+  for (const f of drawn) {
+    const chain = f.introducedPath as string[];
+    const skipped = chain.length - CHAIN_LIMIT;
+    const head = skipped > 0 ? chain.slice(0, CHAIN_LIMIT / 2) : chain;
+    let from = 'project';
+    for (const id of head) {
+      const to = node(id);
+      lines.add(`  ${from} --> ${to}`);
+      from = to;
+    }
+    if (skipped <= 0) continue;
+    let link = `-. "${skipped} more" .->`;
+    for (const id of chain.slice(-CHAIN_LIMIT / 2)) {
+      const to = node(id);
+      lines.add(`  ${from} ${link} ${to}`);
+      from = to;
+      link = '-->';
+    }
+  }
+  const more = known.length - drawn.length;
+  return [
+    '',
+    '### How they get in',
+    '',
+    '```mermaid',
+    'graph LR',
+    '  project(["this project"])',
+    ...lines,
+    '  classDef failing fill:#cf222e,stroke:#82071e,color:#ffffff',
+    `  class ${failing.join(',')} failing`,
+    '```',
+    '',
+    `_The shortest way to each failing package; there can be others${more > 0 ? `. ${more} more not drawn` : ''}_`,
+  ];
+}
+
+/**
+ * Text from outside as a quoted Mermaid label: anything but plain name characters
+ * becomes a character code, so it cannot end the label or the code block, or add HTML.
+ */
+function mermaid(text: string): string {
+  return text.replace(/[^\w@/.+~ -]/gu, (c) => `#${c.codePointAt(0)};`);
 }
 
 function actionMarkdown(a: Action): string[] {

@@ -7,6 +7,12 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Added
+
+- The GitHub step summary draws how each failing package gets into the project: a Mermaid
+  diagram, which GitHub renders itself, with the shortest chain from a direct dependency.
+  The JSON report has the chain as `introducedPath`.
+
 ### Changed
 
 - Code hidden from a reader counts as obfuscated (`obfuscated-code`, +30): code that

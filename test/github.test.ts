@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { annotations, code, command, escapeData, escapeProperty, md, stepSummary } from '../src/github.ts';
+import { annotations, code, command, diagram, escapeData, escapeProperty, md, stepSummary } from '../src/github.ts';
 import type { Report } from '../src/scan.ts';
 import type { Finding } from '../src/score.ts';
 
@@ -124,6 +124,62 @@ describe('stepSummary', () => {
   it('counts findings beyond the table limit', () => {
     const many = Array.from({ length: 53 }, (_, i) => finding({ name: `p${i}` }));
     assert.match(stepSummary(report(many)), /_and 3 more finding\(s\): see the JSON report_/);
+  });
+});
+
+describe('diagram', () => {
+  const bad = (name: string, path: string[], over: Partial<Finding> = {}) =>
+    finding({ name, failing: true, score: 60, introducedPath: path, ...over });
+
+  it('draws the chain to each failing package once, with the scores on the way', () => {
+    const text = stepSummary(
+      report([
+        bad('evil', ['kit@1.0.0', 'axios@1.14.1', 'evil@1.0.0'], { malicious: true, score: 100 }),
+        bad('worse', ['kit@1.0.0', 'worse@1.0.0']),
+        finding({ name: 'axios', version: '1.14.1', score: 45 }),
+      ]),
+    );
+    const block = /\n### How they get in\n\n```mermaid\n([^]*?)\n```\n/.exec(text)?.[1];
+    assert.equal(
+      block,
+      [
+        'graph LR',
+        '  project(["this project"])',
+        '  n0["kit@1.0.0"]',
+        '  project --> n0',
+        '  n1["axios@1.14.1<br/>score 45"]',
+        '  n0 --> n1',
+        '  n2["evil@1.0.0<br/>MALWARE, score 100"]',
+        '  n1 --> n2',
+        '  n3["worse@1.0.0<br/>VULNERABLE, score 60"]',
+        '  n0 --> n3',
+        '  classDef failing fill:#cf222e,stroke:#82071e,color:#ffffff',
+        '  class n2,n3 failing',
+      ].join('\n'),
+    );
+  });
+
+  it('is left out when nothing fails or no chain is known', () => {
+    assert.deepEqual(diagram(report([finding({ introducedPath: ['pkg@1.0.0'] })])), []);
+    assert.deepEqual(diagram(report([finding({ failing: true })])), []);
+  });
+
+  it('keeps text from outside inside its label', () => {
+    const name = 'x"]\n```\n<img src=x> `a` #35; [b](https://evil.example) %%{init}%% \u202e';
+    const lines = diagram(report([bad(name, [`${name}@1.0.0`])]));
+    const label = lines.find((l) => l.startsWith('  n0['));
+    assert.match(label ?? '', /^  n0\["[\w@/.+~ #;-]*<br\/>[\w, ]+"\]$/);
+    assert.equal(lines.filter((l) => l.startsWith('```')).length, 2);
+  });
+
+  it('shortens a long chain and draws at most 10 packages', () => {
+    const chain = Array.from({ length: 5000 }, (_, i) => `p${i}@1.0.0`);
+    const lines = diagram(report([bad('p4999', chain)]));
+    assert.ok(lines.length < 30);
+    assert.ok(lines.includes('  n3 -. "4992 more" .-> n4'));
+    assert.ok(lines.some((l) => l.includes('p4999@1.0.0')));
+    const many = Array.from({ length: 12 }, (_, i) => bad(`q${i}`, [`q${i}@1.0.0`]));
+    assert.match(diagram(report(many)).at(-1) ?? '', /2 more not drawn_$/);
   });
 });
 

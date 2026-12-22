@@ -56,6 +56,11 @@ export interface Finding {
   introducedBy?: string[];
   /** How many direct dependencies it comes in through, all of them. */
   introducedByCount?: number;
+  /**
+   * For a failing finding, the shortest chain that brings it in: `name@version` from a
+   * direct dependency down to this package.
+   */
+  introducedPath?: string[];
   failing: boolean;
   advisories: ScoredAdvisory[];
 }

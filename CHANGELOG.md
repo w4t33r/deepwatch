@@ -26,6 +26,13 @@ the score, the report format or exit-code policies; a patch version does not.
 - `risky-install-script` (+30) also covers a hook that runs or installs a package that is
   not in the lockfile (`npx`, `pnpm dlx`, `bunx`, `npm install <name>`).
 
+- `runtime-capability-added` (+30, two kinds or more +50): code that runs when the package is
+  loaded starts doing what malware does, such as running decoded code, reading tokens or
+  sending requests to a new domain. npm 12 does not run install scripts by default, and
+  several takeovers of 2026 work this way; @solana/web3.js 1.95.7 (2024) did too.
+- `disguised-file` (+30): a new `.js` file that is a program, binary data or a script written
+  as character codes.
+
 ### Changed
 
 - The output of `scan` is easier to follow: what was checked, what does not block, what does
@@ -39,7 +46,7 @@ the score, the report format or exit-code policies; a patch version does not.
   4.7.2. Both passed at 20 to 40 points.
 - Install scripts in Python, Ruby, Perl, PHP, Deno and tsx are searched as text, and named
   in a warning when they are not in the package. They were skipped without a word.
-- The cache formats are version 4 (content) and 5 (registry): cached versions are read again.
+- The cache formats are version 5 (content) and 5 (registry): cached versions are read again.
 
 ## [0.4.0] - 2026-12-22
 

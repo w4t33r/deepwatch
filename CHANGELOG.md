@@ -33,6 +33,8 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Fixed
 
+- A connection lost while a response is read is retried, where it ended the scan with
+  exit code 2. `Retry-After` is respected, up to 30 seconds.
 - `inspect` now checks for typosquatting and dependency confusion, as a scan does. It
   could pass a version that a scan fails.
 - pnpm: a URL written as the `version` of a direct dependency counted as asked for by the

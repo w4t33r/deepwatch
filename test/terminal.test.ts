@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import type { Report } from '../src/scan.ts';
 import type { FailOn, Finding, ScoredAdvisory } from '../src/score.ts';
-import { renderReport, ROW_LIMIT } from '../src/terminal.ts';
+import { progressLine, renderReport, ROW_LIMIT } from '../src/terminal.ts';
 import type { Signal } from '../src/types.ts';
 
 const adv = (over: Partial<ScoredAdvisory> = {}): ScoredAdvisory => ({
@@ -101,5 +101,20 @@ describe('renderReport', () => {
     const colored = renderReport(r, { color: true });
     assert.equal(colored.replace(/\u001b\[\d+m/g, ''), renderReport(r));
     assert.match(colored, /\u001b\[31m\u001b\[1m✖ FAIL\u001b\[22m\u001b\[39m/);
+  });
+});
+
+describe('progressLine', () => {
+  it('replaces one line, never wraps it, and clears it once', () => {
+    const out: string[] = [];
+    const progress = progressLine((t) => out.push(t), () => 20);
+    progress(undefined);
+    assert.deepEqual(out, [], 'nothing to clear');
+    progress('Checking \u001b[2J releases on the registry');
+    progress(undefined);
+    progress(undefined);
+    assert.equal(out.length, 2);
+    assert.match(out[0] ?? '', /^\r\u001b\[2KChecking \[2J rel\.\.\.$/);
+    assert.equal(out[1], '\r\u001b[2K');
   });
 });

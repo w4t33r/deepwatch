@@ -98,7 +98,7 @@ or to override the package in. The JSON report has them as `introducedBy` (at mo
 `introducedPath`, the shortest chain from a direct dependency down to it. Yarn 1 records no
 roots of its own: there they come from the `package.json` next to the lockfile.
 
-In a terminal, the output is colored and fits the
+In a terminal, a line shows what the scan is doing, and the output is colored and fits the
 window (at most 100 columns). For a script, use `--json`: this text may change. `NO_COLOR`
 turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal, as in CI
 logs (`FORCE_COLOR=0` turns them off).

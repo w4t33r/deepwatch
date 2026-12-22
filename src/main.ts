@@ -30,6 +30,8 @@ export interface Io {
   color?: { stdout: boolean; stderr: boolean };
   /** Columns of the terminal stdout is; undefined when it is not one. */
   width?: number;
+  /** Shows what is going on until the next call; undefined clears it. Only on a terminal. */
+  progress?: (text: string | undefined) => void;
 }
 
 /** Overrides for tests: network stand-ins and fixed time. */
@@ -147,8 +149,10 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
   if (positionals.length > 1) throw new InputError('scan takes one lockfile');
   const cooldownHours = parseCooldown(values.cooldown);
 
+  const { progress } = io;
   const report = await scan({
     lockfile: positionals[0] ?? (await findLockfile(process.cwd())),
+    ...(progress && { onProgress: progress }),
     failOn: parseFailOn(values['fail-on']),
     cooldownHours,
     registries: values.registry ?? [],
@@ -162,7 +166,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
     ...(deps.now && { now: deps.now }),
-  });
+  }).finally(() => progress?.(undefined));
 
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of report.warnings) io.stderr(`${warn} ${clean(w)}\n`);
@@ -224,6 +228,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
   if (positionals.length !== 1) {
     throw new InputError('inspect takes one package as name@version, e.g. lodash@4.17.21');
   }
+  io.progress?.(`Looking up ${positionals[0] as string}`);
   const result = await inspect({
     spec: positionals[0] as string,
     failOn: parseFailOn(values['fail-on']),
@@ -240,7 +245,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
     ...(deps.now && { now: deps.now }),
-  });
+  }).finally(() => io.progress?.(undefined));
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of result.warnings) io.stderr(`${warn} ${clean(w)}\n`);
   const json = `${JSON.stringify(result, null, 2)}\n`;

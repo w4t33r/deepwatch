@@ -103,6 +103,21 @@ describe('deepwatch scan', () => {
     assert.doesNotMatch(stdout + stderr, /\u001b/, 'no color unless asked');
   });
 
+  it('reports progress, and clears it before a result or an error', async () => {
+    for (const [args, code] of [[['scan', LOCK], 1], [['scan', LOCK, '--fail-on', 'x'], 2], [['scan', LOCK, '--osv-url', 'https://down.test'], 2]] as const) {
+      const events: string[] = [];
+      const net = network((c) => (c.url.startsWith('https://down.test') ? { status: 503 } : undefined));
+      const io = { stdout: () => events.push('OUT'), stderr: () => events.push('OUT'), progress: (t: string | undefined) => events.push(t ?? 'CLEAR') };
+      const deps: Deps = { http: { fetch: net.fetch, attempts: 1, backoffMs: 0 }, kevUrls: [KEV], epssBaseUrl: EPSS, now: () => new Date('2026-12-20T13:00:00Z'), env: {} };
+      const osv = (args as readonly string[]).includes('--osv-url') ? [] : ['--osv-url', OSV];
+      assert.equal(await main([...args, ...osv, '--cache-dir', join(await tempDir(), 'cache')], io, deps), code);
+      const cleared = events.lastIndexOf('CLEAR');
+      assert.ok(events.indexOf('OUT') > cleared, events.join(' | '));
+      assert.ok(events.slice(cleared + 1).every((e) => e === 'OUT'), events.join(' | '));
+      if (code === 1) assert.ok(events.includes('Checking releases on the registry: 1 of 4'), events.join(' | '));
+    }
+  });
+
   it('applies --fail-on', async () => {
     assert.equal((await run(['scan', LOCK, '--fail-on', 'none'])).code, 0);
     assert.equal((await run(['scan', LOCK, '--fail-on', '27'])).code, 1, 'malware is 100');

@@ -254,6 +254,17 @@ export function verdictLines(
   ];
 }
 
+/** Shows what a scan is doing on one line, which the next call replaces and `undefined` clears. */
+export function progressLine(write: (text: string) => void, columns: () => number): (text: string | undefined) => void {
+  let shown = false;
+  return (text) => {
+    if (text === undefined && !shown) return;
+    shown = text !== undefined;
+    // A line that wraps could not be cleared.
+    write(`\r\u001b[2K${text === undefined ? '' : clean(text, Math.max(10, columns() - 1))}`);
+  };
+}
+
 export function widthOf(style: Style): number {
   return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, style.width ?? MAX_WIDTH));
 }

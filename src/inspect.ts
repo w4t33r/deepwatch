@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
 import { actionFor } from './actions.ts';
+import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
 import { paint } from './color.ts';
@@ -22,7 +23,7 @@ import {
 } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { renderActions } from './report.ts';
+import { allowedText, renderActions } from './report.ts';
 import { buildFindings, type FailOn, type Finding, type Reason } from './score.ts';
 import { clean } from './text.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
@@ -44,6 +45,8 @@ export interface InspectOptions {
   registry?: string;
   /** Show this package's entries in a lockfile, and check them for tampering. */
   lockfile?: string;
+  /** Accepted risk (`--allowlist`), as in a scan: only the entries for this version matter. */
+  allowlist?: readonly AllowEntry[];
   /** Read the tarball when a scan would (`--no-content` turns it off). Default true. */
   content?: boolean;
   offline?: boolean;
@@ -208,6 +211,10 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     }
   }
   const [finding] = buildFindings([pkg], osv.byPackage, osv.advisories, intel, opts.failOn, new Map([[id, signals]]));
+  if (opts.allowlist) {
+    const own = opts.allowlist.filter((e) => e.package === id);
+    warnings.push(...applyAllowlist(finding ? [finding] : [], own, opts.failOn, now()));
+  }
   if (finding && facts?.previous) finding.previous = facts.previous.version;
 
   return {
@@ -460,6 +467,7 @@ export function renderInspection(i: Inspection, color = false): string {
   out.push('', `${c.bold('Score')} ${i.finding?.score ?? 0}`);
   const why = [...(i.finding?.signals ?? []), ...(i.finding?.reasons ?? [])];
   out.push(...(why.length > 0 ? why.map((s) => `  ${clean(reasons([s]))}`) : ['  nothing found']));
+  for (const text of i.finding ? allowedText(i.finding) : []) out.push(`  ${text}`);
   if (i.finding?.failing) {
     out.push('', ...renderActions([actionFor(i.finding, i.lockfile?.path ?? 'package-lock.json')], c));
   }

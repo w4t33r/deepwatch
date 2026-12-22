@@ -1,6 +1,6 @@
 import { ACTION_LABELS, actionKind, planActions, type Action, type ActionKind } from './actions.ts';
 import { paint, type Paint } from './color.ts';
-import type { Reason } from './score.ts';
+import type { Finding, Reason } from './score.ts';
 import type { Report } from './scan.ts';
 import { clean } from './text.ts';
 
@@ -30,7 +30,7 @@ export function renderTable(report: Report, color = false): string {
         `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`,
         f.fix ?? (f.malicious ? 'remove' : '-'),
         String(f.advisories.length),
-        [formatReasons(f.signals), formatReasons(f.reasons)].filter(Boolean).join(' | '),
+        [formatReasons(f.signals), formatReasons(f.reasons), ...allowedText(f)].filter(Boolean).join(' | '),
       ].map((cell) => clean(cell) || ' '),
     );
     const head = [' ', 'SCORE', 'PACKAGE', 'FIX', 'ADV', 'WHY'];
@@ -98,6 +98,7 @@ export function summaryLine(report: Report, color = false): string {
     `${s.vulnerable} with advisories`,
     `${s.flagged} with hijack signals`,
     ...(s.lockfileIssues > 0 ? [`${s.lockfileIssues} with lockfile problems`] : []),
+    ...(s.allowed > 0 ? [`${s.allowed} allowed`] : []),
     `${s.failing} at --fail-on ${policy}`,
   ];
   return `${parts.join(', ')}: ${report.failed ? c.bold(c.red('FAIL')) : c.green('PASS')}`;
@@ -119,6 +120,7 @@ const CSV_HEADER = [
   'hijack_score',
   'signals',
   'introduced_by',
+  'allowed',
 ];
 
 /** One row per flagged package; advisory ids, reasons and signals are joined with "; ". */
@@ -142,9 +144,21 @@ export function renderCsv(report: Report): string {
       f.hijackScore,
       formatReasons(f.signals),
       (f.introducedBy ?? []).join('; '),
+      allowedText(f).join('; '),
     ].map((v) => csvCell(String(v)));
   });
   return [CSV_HEADER, ...rows].map((r) => r.join(',')).join('\r\n') + '\r\n';
+}
+
+/** `allowed until 2027-03-01 (template() is not used): GHSA-..., fresh`, one text per reason. */
+export function allowedText(f: Finding): string[] {
+  const groups = new Map<string, Set<string>>();
+  for (const { id, reason, expires } of f.allowed ?? []) {
+    const why = `(${clean(reason, 120)})`;
+    const key = `allowed until ${expires} ${why}`;
+    groups.set(key, (groups.get(key) ?? new Set()).add(id));
+  }
+  return [...groups].map(([key, ids]) => `${key}: ${[...ids].map((id) => clean(id, 60)).join(', ')}`);
 }
 
 function formatReasons(reasons: readonly Reason[]): string {

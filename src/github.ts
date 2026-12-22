@@ -1,7 +1,7 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 import { ACTION_LABELS, actionFor, planActions, type Action } from './actions.ts';
-import { summaryLine } from './report.ts';
+import { allowedText, summaryLine } from './report.ts';
 import type { Report } from './scan.ts';
 import type { Finding, Reason } from './score.ts';
 import { clean } from './text.ts';
@@ -57,7 +57,7 @@ function warningAnnotation(f: Finding, file: string | undefined): string {
   const fix = f.fix ? [`Fix: upgrade to ${clean(f.fix, 40)}.`] : [];
   const pkg = clean(`${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`, 80);
   const title = `deepwatch: score ${f.score} ${pkg}`;
-  return command('warning', { file, line: f.line, title }, [...why, ...fix].join('\n'));
+  return command('warning', { file, line: f.line, title }, [...why, ...allowedText(f), ...fix].join('\n'));
 }
 
 /** A workflow command with its properties and message escaped the way the runner reads them. */
@@ -111,7 +111,7 @@ export function stepSummary(report: Report, leftOut = 0): string {
           `${code(`${f.name}@${f.version}`, true)}${f.dev ? ' (dev)' : ''}`,
           f.fix ? code(f.fix, true) : f.malicious ? 'remove' : '-',
           String(f.advisories.length),
-          md([...f.signals, ...f.reasons].map(reason).join('; ')),
+          md([...[...f.signals, ...f.reasons].map(reason), ...allowedText(f)].join('; ')),
         ].join(' | '),
       ).map((row) => `| ${row} |`),
     );

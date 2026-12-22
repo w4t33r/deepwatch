@@ -114,6 +114,7 @@ with exit code `2` rather than risk a package going unread.
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
 | `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
+| `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](#accepted-risk)) |
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
@@ -239,6 +240,39 @@ Tarballs are read in memory: nothing is extracted to disk, paths cannot point ou
 the package, and a gzip bomb or an archive with too many entries is refused with a
 warning. A download that fails is a warning too, never a pass in disguise: the report
 says which packages were not read. `--no-content` turns the check off.
+
+## Accepted risk
+
+A finding the team has looked at and lives with for now goes into a JSON file, passed as
+`--allowlist <file>` to `scan` or `inspect`:
+
+```json
+{
+  "allow": [
+    {
+      "package": "lodash@4.17.20",
+      "ids": ["GHSA-35jh-r3h4-6jhm"],
+      "reason": "template() is not used",
+      "expires": "2027-03-01"
+    }
+  ]
+}
+```
+
+Every field is required. `package` is one exact version, and `ids` are advisory ids, CVEs
+or signal codes from the JSON report, so anything new about the same version still fails.
+`expires` is the last day the entry holds (UTC). A signal about a lockfile URL also needs
+`"url"`, exactly as the report gives it: the entry must not cover the next URL someone
+puts there.
+
+What is allowed stays in the report, with its score, reason and date; only the verdict and
+`ACTION REQUIRED` leave it out. An entry that has expired or matches nothing is a warning,
+and a mistake in the file stops the scan with exit code `2`. Malware and versions that npm
+removed cannot be allowed.
+
+The file is never picked up by itself: a repository could otherwise allow its own
+findings. A pull request can still edit a file your CI passes, so have changes to it
+reviewed (`CODEOWNERS`), as with the lockfile.
 
 ## Inspect a package
 
@@ -428,7 +462,6 @@ at all.
 
 ## Planned
 
-- An allowlist file with reasons and expiry dates, for accepted risk.
 - SARIF output.
 
 ## Versions and releases

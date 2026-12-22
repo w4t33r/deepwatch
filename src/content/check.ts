@@ -9,6 +9,7 @@ import { registryBase, type RegistryFacts } from '../registry/registry.ts';
 import { clean } from '../text.ts';
 import type { LockedPackage, Signal } from '../types.ts';
 import { analyzeContents, CONTENT_POINTS } from './analyze.ts';
+import { installCode, type Contents } from './install-code.ts';
 import { readTgz, TarError } from './tar.ts';
 
 /**
@@ -43,7 +44,8 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-const CACHE_VERSION = 1;
+/** 2: install code is followed all the way, and what could not be read is kept. */
+const CACHE_VERSION = 2;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
@@ -56,7 +58,13 @@ const CONCURRENCY = 2;
 interface Cache {
   v: number;
   /** By `tarball#integrity#previous version`: the same inputs give the same verdict. */
-  entries: Record<string, Signal[]>;
+  entries: Record<string, Verdict>;
+}
+
+interface Verdict {
+  signals: Signal[];
+  /** Install-time code that could not be read (InstallCode.unread). */
+  unread: string[];
 }
 
 /**
@@ -80,6 +88,12 @@ export async function checkContents(targets: readonly ContentTarget[], opts: Con
   const signals = new Map<string, Signal[]>();
   const checked: string[] = [];
   const skipped: string[] = [];
+  const unread: string[] = [];
+  const report = (id: string, verdict: Verdict) => {
+    checked.push(id);
+    if (verdict.signals.length > 0) signals.set(id, verdict.signals);
+    if (verdict.unread.length > 0) unread.push(`${id} (${verdict.unread.join('; ')})`);
+  };
 
   await mapLimit(chosen, CONCURRENCY, async (t) => {
     const id = `${t.pkg.name}@${t.pkg.version}`;
@@ -87,15 +101,13 @@ export async function checkContents(targets: readonly ContentTarget[], opts: Con
     const key = `${t.tarball}#${t.pkg.integrity ?? ''}#${previous ?? ''}`;
     const cached = cache.entries[key];
     if (cached) {
-      checked.push(id);
-      if (cached.length > 0) signals.set(id, cached);
+      report(id, cached);
       return;
     }
     try {
       const found = await checkOne(t, previous, opts);
-      checked.push(id);
       cache.entries[key] = found;
-      if (found.length > 0) signals.set(id, found);
+      report(id, found);
     } catch (err) {
       if (err instanceof TooLargeError || err instanceof TarError) {
         skipped.push(`${id} (${clean((err as Error).message.replace(/^\S+: /, ''), 80)})`);
@@ -112,26 +124,27 @@ export async function checkContents(targets: readonly ContentTarget[], opts: Con
   });
 
   if (skipped.length > 0) warnings.push(`content check skipped for ${skipped.length} package(s): ${skipped.join(', ')}`);
+  if (unread.length > 0) {
+    warnings.push(`install code of ${unread.length} package(s) could not be read in full: ${unread.sort().join(', ')}`);
+  }
   await writeCache(opts.cacheDir, cache);
   return { signals, checked: checked.sort(), warnings };
 }
 
-async function checkOne(t: ContentTarget, previous: string | undefined, opts: ContentOptions): Promise<Signal[]> {
+async function checkOne(t: ContentTarget, previous: string | undefined, opts: ContentOptions): Promise<Verdict> {
   const http = { timeoutMs: TIMEOUT_MS, ...opts.http };
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
   const bytes = await fetchBytes(t.tarball, http, maxBytes);
   const mismatch = integrityMismatch(bytes, t.pkg.integrity);
   if (mismatch) {
-    return [
-      {
-        code: 'content-integrity-mismatch',
-        text: `the registry served a tarball that does not match the lockfile's ${mismatch} hash`,
-        points: CONTENT_POINTS.integrityMismatch,
-      },
-    ];
+    const text = `the registry served a tarball that does not match the lockfile's ${mismatch} hash`;
+    return {
+      signals: [{ code: 'content-integrity-mismatch', text, points: CONTENT_POINTS.integrityMismatch }],
+      unread: [],
+    };
   }
   const current = { version: t.pkg.version, files: readTgz(bytes) };
-  let before;
+  let before: Contents | undefined;
   if (previous) {
     const base = registryBase(t.pkg.name, t.tarball);
     const file = `${t.pkg.name.slice(t.pkg.name.lastIndexOf('/') + 1)}-${previous}.tgz`;
@@ -142,7 +155,7 @@ async function checkOne(t: ContentTarget, previous: string | undefined, opts: Co
       if (!(err instanceof TooLargeError || err instanceof TarError || err instanceof ServiceError)) throw err;
     }
   }
-  return analyzeContents(current, before, t.facts.current);
+  return { signals: analyzeContents(current, before, t.facts.current), unread: installCode(current).unread };
 }
 
 /**

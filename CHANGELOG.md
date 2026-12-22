@@ -7,6 +7,16 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Changed
+
+- Newly obfuscated code is worth 30 points instead of 25, so with a fresh release it
+  fails `--fail-on suspect`: a takeover that adds no install script used to pass at 45.
+- The content check follows install code all the way: through `npm run`, `cd`, `node .`,
+  preloaded modules, inline code, shell scripts, scripts started from code, and requires
+  at any depth (up to 2,000 files). A NUL byte or megabytes of padding no longer hide a
+  file. A shell script that starts to download counts too. What cannot be read is named
+  in a warning. The content cache format is version 2.
+
 ### Fixed
 
 - The second release of a takeover was compared with the first, so it showed nothing new

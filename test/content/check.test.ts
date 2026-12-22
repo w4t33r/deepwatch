@@ -109,6 +109,21 @@ describe('checkContents', () => {
   });
 });
 
+describe('install code that cannot be read', () => {
+  it('is a warning, from the cache too', async () => {
+    const cacheDir = await tempDir();
+    const broken = tgz({ 'package.json': manifest('node gone.js') });
+    const net = tarballs((c) => (c.url.endsWith('lib-1.0.1.tgz') ? { bytes: broken } : undefined));
+    for (const calls of [2, 2]) {
+      const r = await checkContents([target(pkg('lib', '1.0.1'))], { cacheDir, http: http(net.fetch) });
+      assert.deepEqual(r.warnings, [
+        'install code of 1 package(s) could not be read in full: lib@1.0.1 (postinstall runs gone.js, which is not in the package)',
+      ]);
+      assert.equal(net.calls.length, calls);
+    }
+  });
+});
+
 describe('integrityMismatch', () => {
   it('checks the strongest known hash, and skips formats it does not know', () => {
     const bytes = new Uint8Array([1, 2, 3]);

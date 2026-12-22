@@ -113,9 +113,9 @@ describe('inspect', () => {
     assert.match(text, /\n  scripts       postinstall: node steal\.js\n/);
     assert.match(text, /\n  dependencies  \+ helper \^0\.0\.1\n                ~ a \^1\.0\.0 -> \^1\.1\.0\n/);
     assert.match(text, /\n  publisher     first release by this npm account\n/);
-    assert.match(text, /\n✖ HIJACK\?  looks like a takeover[^\n]*\n\n  lib@1\.0\.1  score 100\n[^]*Hold it back: pin 1\.0\.0/);
+    assert.match(text, /\n✖ HIJACK\?  looks like a takeover[^\n]*\n\n  lib@1\.0\.1  hijack score 100\n[^]*Hold it back: pin 1\.0\.0/);
     assert.doesNotMatch(text, /\n +where /, 'not in a lockfile: no "where" line');
-    assert.match(text, /\n✖ FAIL  lib@1\.0\.1 blocks an install, score 100\n +--fail-on suspect blocks [^\n]*\n$/);
+    assert.match(text, /\n✖ FAIL  lib@1\.0\.1 blocks an install \(hijack score 100\)\n +--fail-on suspect blocks [^\n]*\n$/);
   });
 
   it('reads the tarball when a scan would, and says so when it cannot or may not', async () => {
@@ -133,7 +133,7 @@ describe('inspect', () => {
     assert.equal(result.registry.dependencies.added.length, 1);
     assert.equal(result.finding, undefined);
     assert.equal(result.failed, false);
-    assert.match(renderInspection(result), /\nScore 0\n  nothing found\n\n✔ PASS  lib@1\.0\.1 does not block an install, score 0\n/);
+    assert.match(renderInspection(result), /\nHijack score 0\n  no signal of a takeover\n\n✔ PASS  lib@1\.0\.1 does not block an install\n/);
   });
 
   it('shows when a removed version was published, and what else came out with it', async () => {
@@ -194,7 +194,7 @@ describe('inspect and scan', () => {
     const result = await run(id, net(), { lockfile, ...(npmrc && { registry: PRIVATE }) });
     const codes = (f: { signals: Array<{ code: string }> } | undefined) => f?.signals.map((s) => s.code) ?? [];
     assert.deepEqual(codes(result.finding), codes(finding));
-    assert.equal(result.finding?.score, finding?.score);
+    assert.equal(result.finding?.hijackScore, finding?.hijackScore);
     return codes(finding);
   }
   const locked = (name: string, version: string, base = NPM) => ({
@@ -287,7 +287,7 @@ describe('deepwatch inspect', () => {
     const { code, stdout, stderr } = await cli(['lib@1.0.1', '--json', '-']);
     assert.equal(code, 1);
     assert.equal((JSON.parse(stdout) as Inspection).registry.previous?.version, '1.0.0');
-    assert.match(stderr, /lib@1\.0\.1: score 100 at --fail-on suspect: FAIL/);
+    assert.match(stderr, /lib@1\.0\.1: hijack score 100, at --fail-on suspect: FAIL/);
   });
 
   it('exits 2 without a name@version', async () => {

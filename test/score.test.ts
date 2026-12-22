@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import type { Advisory } from '../src/advisories/types.ts';
 import { InputError } from '../src/errors.ts';
 import type { Intel } from '../src/intel/cache.ts';
-import { buildFindings, isFailing, parseFailOn, scoreAdvisory } from '../src/score.ts';
+import { buildFindings, isFailing, parseFailOn, rateAdvisory, unjudged } from '../src/score.ts';
 import type { LockedPackage, Signal } from '../src/types.ts';
 
 const adv = (over: Partial<Advisory> & { id: string }): Advisory => ({
@@ -48,78 +48,39 @@ const intel: Intel = {
 };
 
 const prod = { name: 'pkg', version: '1.0.0', dev: false };
-const points = (r: { text: string; points: number }[]) => r.map((x) => `${x.text} ${x.points}`);
+const V31 = (rest: string) => `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/${rest}`;
 
-describe('scoreAdvisory', () => {
-  it('scores malware 100, even as a dev dependency', () => {
-    const s = scoreAdvisory(adv({ id: 'MAL-1', malicious: true }), { ...prod, dev: true }, intel);
-    assert.equal(s.score, 100);
-    assert.deepEqual(points(s.reasons), ['malware (MAL-1) 100']);
+describe('rateAdvisory', () => {
+  it('keeps CVSS, EPSS with its trend, and KEV apart', () => {
+    const kev = rateAdvisory(adv({ id: 'A', cves: ['CVE-1-KEV'], severity: 'CRITICAL', cvss: [V31('S:C/C:H/I:H/A:H')] }), prod, intel);
+    assert.equal(kev.cvss?.score, 10);
+    assert.equal(kev.epss?.epss, 0.9);
+    assert.equal(kev.kev?.dateAdded, '2021-12-10');
+    assert.equal(rateAdvisory(adv({ id: 'A', cves: ['CVE-2-EPSS'] }), prod, intel).epssDelta30d, 0.1);
   });
 
-  it('adds KEV, ransomware, EPSS and severity, with a reason for each', () => {
-    const s = scoreAdvisory(adv({ id: 'A', cves: ['CVE-1-KEV'], severity: 'CRITICAL' }), prod, intel);
-    assert.deepEqual(points(s.reasons), [
-      'in CISA KEV since 2021-12-10 50',
-      'used in ransomware campaigns 10',
-      'EPSS 0.90 (top 0.1%) 27',
-      'CRITICAL 20',
-    ]);
-    assert.equal(s.score, 100, '107 is capped at 100');
+  it('gives malware no vulnerability numbers', () => {
+    const s = rateAdvisory(adv({ id: 'MAL-1', malicious: true, cves: ['CVE-2-EPSS'], cvss: [V31('S:U/C:H/I:H/A:H')] }), prod, intel);
+    assert.deepEqual([s.malicious, s.cvss, s.epss, s.kev], [true, undefined, undefined, undefined]);
   });
 
-  it('adds points for a rising EPSS', () => {
-    const s = scoreAdvisory(adv({ id: 'A', cves: ['CVE-2-EPSS'], severity: 'HIGH' }), prod, intel);
-    assert.deepEqual(points(s.reasons), [
-      'EPSS 0.20 (top 3%) 6',
-      'EPSS +0.10 in 30 days 5',
-      'HIGH 15',
-    ]);
-    assert.equal(s.score, 26);
-    assert.equal(s.epssDelta30d, 0.1);
+  it('leaves missing data out instead of guessing', () => {
+    for (const s of [
+      rateAdvisory(adv({ id: 'A' }), prod, intel),
+      rateAdvisory(adv({ id: 'A', cves: ['CVE-9-NONE'] }), prod, intel),
+      rateAdvisory(adv({ id: 'A', cves: ['CVE-2-EPSS'] }), prod, undefined),
+      rateAdvisory(adv({ id: 'A', cvss: ['CVSS:3.1/AV:N'] }), prod, intel),
+    ]) assert.deepEqual(Object.keys(s), ['id', 'cves', 'malicious']);
   });
 
-  it('says "no data" instead of guessing', () => {
-    const noCve = scoreAdvisory(adv({ id: 'A' }), prod, intel);
-    assert.deepEqual(points(noCve.reasons), ['no CVE: no KEV/EPSS data 0', 'no severity data 0']);
-    const noEpss = scoreAdvisory(adv({ id: 'A', cves: ['CVE-9-NONE'], severity: 'LOW' }), prod, intel);
-    assert.deepEqual(points(noEpss.reasons), ['no EPSS score 0', 'LOW 3']);
-    const noIntel = scoreAdvisory(adv({ id: 'A', cves: ['CVE-2-EPSS'] }), prod, undefined);
-    assert.deepEqual(points(noIntel.reasons), ['no KEV/EPSS data 0', 'no severity data 0']);
-  });
-
-  it('halves a vulnerability in a dev-only package', () => {
-    const s = scoreAdvisory(
-      adv({ id: 'A', cves: ['CVE-3-LOW'], severity: 'HIGH' }),
-      { ...prod, dev: true },
-      intel,
-    );
-    assert.deepEqual(points(s.reasons), ['EPSS 0.01 (top 50%) 0', 'HIGH 15', 'dev-only dependency -8']);
-    assert.equal(s.score, 7);
-  });
-
-  it('does not discount a KEV vulnerability in a dev-only package', () => {
-    const advisory = adv({ id: 'A', cves: ['CVE-1-KEV'], severity: 'MODERATE' });
-    const dev = scoreAdvisory(advisory, { ...prod, dev: true }, intel);
-    assert.deepEqual(points(dev.reasons), [
-      'in CISA KEV since 2021-12-10 50',
-      'used in ransomware campaigns 10',
-      'EPSS 0.90 (top 0.1%) 27',
-      'MODERATE 8',
-      'dev-only, no discount: exploited in the wild 0',
-    ]);
-    assert.equal(dev.score, 95);
-    assert.equal(dev.score, scoreAdvisory(advisory, prod, intel).score);
-  });
-
-  it('takes the strongest signal when an advisory has several CVEs', () => {
-    const s = scoreAdvisory(adv({ id: 'A', cves: ['CVE-3-LOW', 'CVE-1-KEV'] }), prod, intel);
+  it('takes the strongest data when an advisory has several CVEs', () => {
+    const s = rateAdvisory(adv({ id: 'A', cves: ['CVE-3-LOW', 'CVE-1-KEV'] }), prod, intel);
     assert.equal(s.kev?.cve, 'CVE-1-KEV');
     assert.equal(s.epss?.epss, 0.9);
   });
 
   it('picks the nearest fix for the installed version', () => {
-    const s = scoreAdvisory(
+    const s = rateAdvisory(
       adv({ id: 'A', npm: [{ name: 'pkg', fixed: ['2.0.1', '1.0.5', '0.9.9'] }] }),
       prod,
       intel,
@@ -151,18 +112,31 @@ describe('buildFindings', () => {
   ]);
   const pkgs = [pkg('plain'), pkg('clean'), pkg('kev-pkg'), pkg('evil', true)];
 
-  it('keeps only packages with advisories, highest score first', () => {
+  it('keeps only packages with advisories, most serious first', () => {
     const f = buildFindings(pkgs, byPackage, advisories, intel, 'kev');
-    assert.deepEqual(
-      f.map((x) => `${x.name} ${x.score}`),
-      ['evil 100', 'kev-pkg 87', 'plain 15'],
-    );
+    assert.deepEqual(f.map((x) => x.name), ['evil', 'kev-pkg', 'plain']);
   });
 
-  it('reports the top advisory reasons and a fix that closes all advisories', () => {
+  it('orders by malware, KEV, hijack score, CVSS and then EPSS', () => {
+    const cvss = (id: string, vector: string, cve?: string) => [id, adv({ id, cvss: [V31(vector)], cves: cve ? [cve] : [] })] as const;
+    const all = new Map([
+      ...advisories,
+      cvss('9.8', 'S:U/C:H/I:H/A:H'),
+      cvss('7.5', 'S:U/C:H/I:N/A:N', 'CVE-3-LOW'),
+      cvss('7.5+', 'S:U/C:H/I:N/A:N', 'CVE-2-EPSS'),
+    ]);
+    const by = new Map([['a@1.0.0', ['7.5']], ['b@1.0.0', ['7.5+', '7.5']], ['c@1.0.0', ['9.8', '7.5']], ['d@1.0.0', ['H']], ['kev-pkg@1.0.0', ['K']], ['evil@1.0.0', ['M']]]);
+    const signals = new Map<string, Signal[]>([['s@1.0.0', [{ code: 'fresh', text: '', points: 20 }]]]);
+    const names = ['a', 'b', 'c', 'd', 's', 'kev-pkg', 'evil'].map((n) => pkg(n));
+    const f = buildFindings(names, by, all, intel, 'suspect', signals);
+    assert.deepEqual(f.map((x) => x.name), ['evil', 'kev-pkg', 's', 'c', 'b', 'a', 'd']);
+    assert.deepEqual([f[3]?.cvss, f[3]?.epss], [9.8, 0.01], 'the highest of each, also from different advisories');
+    assert.equal('cvss' in (f[6] ?? {}), false);
+  });
+
+  it('gives a fix that closes all advisories', () => {
     const kevPkg = buildFindings(pkgs, byPackage, advisories, intel, 'kev')[1];
     assert.equal(kevPkg?.advisories[0]?.id, 'K');
-    assert.equal(kevPkg?.reasons[0]?.text, 'in CISA KEV since 2021-12-10');
     assert.equal(kevPkg?.fix, '1.2.0');
     assert.equal(kevPkg?.kev, true);
   });
@@ -175,8 +149,19 @@ describe('buildFindings', () => {
     assert.deepEqual(failing('none'), []);
     assert.deepEqual(failing('malware'), ['evil']);
     assert.deepEqual(failing('kev'), ['evil', 'kev-pkg']);
-    assert.deepEqual(failing(15), ['evil', 'kev-pkg', 'plain']);
-    assert.deepEqual(failing(16), ['evil', 'kev-pkg']);
+    assert.deepEqual(failing('cvss:7'), ['evil', 'kev-pkg', 'plain'], 'HIGH without a vector is at least 7');
+    assert.deepEqual(failing('cvss:7.1'), ['evil', 'kev-pkg']);
+    assert.deepEqual(failing('epss:0.5'), ['evil', 'kev-pkg']);
+  });
+
+  it('warns about advisories that a policy has no number for', () => {
+    const warnings = (failOn: Parameters<typeof buildFindings>[4]) =>
+      unjudged(buildFindings(pkgs, byPackage, advisories, intel, failOn), failOn);
+    assert.deepEqual(warnings('suspect'), []);
+    assert.deepEqual(warnings('cvss:7'), [], 'judged by its level');
+    assert.deepEqual(warnings('cvss:8'), ['no CVSS score, so --fail-on cvss:8 could not judge: H (plain@1.0.0)']);
+    assert.deepEqual(warnings('cvss:9'), [], 'HIGH is below 9');
+    assert.deepEqual(warnings('epss:0.1'), ['no EPSS score, so --fail-on epss:0.1 could not judge: H (plain@1.0.0)']);
   });
 
   describe('with hijack signals', () => {
@@ -193,19 +178,17 @@ describe('buildFindings', () => {
     const build = (failOn: Parameters<typeof buildFindings>[4]) =>
       buildFindings(pkgs, byPackage, advisories, intel, failOn, signals);
 
-    it('adds packages that have signals but no advisories, scored by the signals', () => {
+    it('adds packages that have signals but no advisories', () => {
       const clean = build('suspect').find((f) => f.name === 'clean');
-      assert.equal(clean?.score, 60);
       assert.equal(clean?.hijackScore, 60);
       assert.deepEqual(clean?.advisories, []);
       assert.equal(clean?.fix, undefined);
     });
 
-    it('takes the higher of the advisory and hijack scores', () => {
+    it('keeps the hijack score apart from the advisories', () => {
       const plain = build('suspect').find((f) => f.name === 'plain');
-      assert.equal(plain?.score, 20);
       assert.equal(plain?.hijackScore, 20);
-      assert.equal(plain?.signals.length, 1);
+      assert.equal(plain?.advisories.length, 1);
     });
 
     it('suspect fails on malware, KEV, or 50+ hijack points', () => {
@@ -220,19 +203,20 @@ describe('buildFindings', () => {
 });
 
 describe('--fail-on', () => {
-  it('parses names and scores', () => {
+  it('parses names and limits', () => {
     assert.equal(parseFailOn('kev'), 'kev');
     assert.equal(parseFailOn('suspect'), 'suspect');
-    assert.equal(parseFailOn('40'), 40);
+    assert.equal(parseFailOn('cvss:7.0'), 'cvss:7');
+    assert.equal(parseFailOn('epss:0.1'), 'epss:0.1');
   });
 
   it('rejects anything else', () => {
-    for (const bad of ['0', '101', 'high', '4.5', '']) {
+    for (const bad of ['0', '40', '101', 'high', '4.5', '', 'cvss', 'cvss:', 'cvss:0', 'cvss:10.1', 'cvss:-1', 'cvss:7:8', 'epss:0', 'epss:10', 'epss:10%', 'cvss:1e1']) {
       assert.throws(() => parseFailOn(bad), InputError, bad);
     }
   });
 
   it('kev also fails on malware', () => {
-    assert.equal(isFailing({ malicious: true, kev: false, score: 100, hijackScore: 0 }, 'kev'), true);
+    assert.equal(isFailing({ malicious: true, kev: false, hijackScore: 0, advisories: [] }, 'kev'), true);
   });
 });

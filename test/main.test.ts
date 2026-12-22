@@ -94,12 +94,12 @@ describe('deepwatch scan', () => {
     assert.match(stdout, /\n  ✔ Registry    nothing unusual/);
     assert.match(
       stdout,
-      /\nDoes not block  1 package\n   26  lodash@4\.17\.20  4 vulnerabilities, worst HIGH, likely to be exploited \(EPSS top 2\.4%\), fixed\s+in 4\.18\.0\n/,
+      /\nDoes not block  1 package\n  lodash@4\.17\.20  4 vulnerabilities, up to CVSS 8\.1 HIGH and EPSS 21%, fixed in 4\.18\.0\n/,
     );
     assert.match(stdout, /\n✖ FAIL  2 of 5 packages block this install; 1 not checked\n/);
     assert.match(stderr, /warning: 1 package\(s\) not from the registry were not checked: from-git@1\.0\.0 \(git\)/);
-    assert.match(stdout, /\n✖ MALWARE  2 packages: [^\n]*\n\n  flatmap-stream@0\.1\.1 \(dev\)  score 100\n/);
-    assert.match(stdout, /\n  ua-parser-js@0\.7\.29  score 100\n[^]*Upgrade to 0\.7\.30, or drop the package that depends on it/);
+    assert.match(stdout, /\n✖ MALWARE  2 packages: [^\n]*\n\n  flatmap-stream@0\.1\.1 \(dev\)\n/);
+    assert.match(stdout, /\n  ua-parser-js@0\.7\.29\n[^]*Upgrade to 0\.7\.30, or drop the package that depends on it/);
     assert.doesNotMatch(stdout + stderr, /\u001b/, 'no color unless asked');
   });
 
@@ -120,8 +120,16 @@ describe('deepwatch scan', () => {
 
   it('applies --fail-on', async () => {
     assert.equal((await run(['scan', LOCK, '--fail-on', 'none'])).code, 0);
-    assert.equal((await run(['scan', LOCK, '--fail-on', '27'])).code, 1, 'malware is 100');
     assert.equal((await run(['scan', LOCK, '--fail-on', 'high'])).code, 2);
+    const old = await run(['scan', LOCK, '--fail-on', '40']);
+    assert.equal(old.code, 2, 'a policy that no longer exists must not pass');
+    assert.match(old.stderr, /cvss:<number up to 10> or epss:<number up to 1>, got "40" \(the 0-100 score is gone/);
+    const failing = async (policy: string) =>
+      (JSON.parse((await run(['scan', LOCK, '--fail-on', policy, '--json', '-'])).stdout) as Report).findings.filter((f) => f.failing).map((f) => f.name);
+    assert.deepEqual(await failing('cvss:8.1'), ['flatmap-stream', 'ua-parser-js', 'lodash']);
+    assert.deepEqual(await failing('cvss:8.2'), ['flatmap-stream', 'ua-parser-js']);
+    assert.deepEqual(await failing('epss:0.2'), ['flatmap-stream', 'ua-parser-js', 'lodash']);
+    assert.deepEqual(await failing('epss:0.5'), ['flatmap-stream', 'ua-parser-js']);
   });
 
   it('passes a clean lockfile without loading KEV/EPSS', async () => {
@@ -159,7 +167,7 @@ describe('deepwatch scan', () => {
     it('fails the default policy on a fresh release with a new install script', async () => {
       const { code, stdout } = await run(['scan', CLEAN], network(hijacked));
       assert.equal(code, 1);
-      assert.match(stdout, /✖ HIJACK\?  1 package: [^\n]*\n\n  left-pad@1\.3\.0  score 60\n[^]*Hold it back: pin 1\.2\.0 [^]*\n +npm diff --diff=left-pad@1\.2\.0 --diff=left-pad@1\.3\.0/);
+      assert.match(stdout, /✖ HIJACK\?  1 package: [^\n]*\n\n  left-pad@1\.3\.0  hijack score 60\n[^]*Hold it back: pin 1\.2\.0 [^]*\n +npm diff --diff=left-pad@1\.2\.0 --diff=left-pad@1\.3\.0/);
       assert.match(
         stdout,
         /\n    why    published 3 h ago \+20\n +new install script: postinstall "node x\.js" \+40\n/,
@@ -170,14 +178,14 @@ describe('deepwatch scan', () => {
     it('reports but does not fail it under --fail-on kev', async () => {
       const { code, stdout } = await run(['scan', CLEAN, '--fail-on', 'kev'], network(hijacked));
       assert.equal(code, 0);
-      assert.match(stdout, /^\s+60\s+left-pad@1\.3\.0/m);
+      assert.match(stdout, /^  left-pad@1\.3\.0  .*\(hijack score 60\)/m);
     });
 
     it('fails on a version removed from the registry', async () => {
       const removed = (c: Call): Reply | undefined => (c.method === 'HEAD' ? { status: 404 } : undefined);
       const { code, stdout } = await run(['scan', CLEAN], network(removed));
       assert.equal(code, 1);
-      assert.match(stdout, /✖ MALWARE [^]*\n  left-pad@1\.3\.0  score 60\n[^]*why    version removed from the npm registry\n/);
+      assert.match(stdout, /✖ MALWARE [^]*\n  left-pad@1\.3\.0\n[^]*why    version removed from the npm registry\n/);
     });
 
     it('exits 2 when the registry is down', async () => {
@@ -215,7 +223,7 @@ describe('deepwatch scan', () => {
       assert.equal(code, 1);
       assert.match(
         stdout,
-        /\n  left-pad@1\.3\.0  score 60\n    where  package-lock\.json:1, a direct dependency\n    why    lockfile URL is for another package or version:\n +registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \+60\n/,
+        /\n  left-pad@1\.3\.0  hijack score 60\n    where  package-lock\.json:1, a direct dependency\n    why    lockfile URL is for another package or version:\n +registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \+60\n/,
       );
       assert.match(stdout, /\n  ✖ Lockfile    1 package with a wrong or unverifiable source\n/);
       assert.ok(calls.every((c) => !c.url.includes('@evil')), 'the tampered URL is not requested');
@@ -307,7 +315,8 @@ describe('deepwatch scan', () => {
     });
     assert.equal(report.intel?.epss.pastScoreDate, '2026-11-20');
     const lodash = report.findings.find((f) => f.name === 'lodash');
-    assert.equal(lodash?.advisories[0]?.epssDelta30d, 0.10608);
+    assert.deepEqual([lodash?.cvss, lodash?.epss], [8.1, Math.max(...(lodash?.advisories ?? []).map((a) => a.epss?.epss ?? 0))]);
+    assert.equal(lodash?.advisories.find((a) => a.id === 'GHSA-35jh-r3h4-6jhm')?.epssDelta30d, 0.10608);
     assert.match(stderr, /FAIL/);
   });
 
@@ -320,7 +329,7 @@ describe('deepwatch scan', () => {
     const lines = (await readFile(csv, 'utf8')).trim().split('\r\n');
     assert.equal(
       lines[0],
-      'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons,hijack_score,signals,introduced_by,allowed',
+      'failing,package,version,dev,malicious,kev,max_cvss,max_epss,severity,fix,advisories,hijack_score,signals,introduced_by,allowed',
     );
     assert.equal(lines.length, 4);
   });

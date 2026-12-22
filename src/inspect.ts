@@ -25,9 +25,9 @@ import {
 } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { allowedText } from './report.ts';
+import { allowedText, badge, ratingText, signalText } from './report.ts';
 import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
-import { buildFindings, type FailOn, type Finding, type Reason } from './score.ts';
+import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
@@ -35,7 +35,7 @@ import { VERSION } from './version.ts';
 /**
  * `deepwatch inspect <name@version>`: everything deepwatch can tell about one package
  * version, for deciding whether it was hijacked. The registry part has no age limits
- * (unlike a scan), but the score and the verdict are the ones a scan would give.
+ * (unlike a scan), but the hijack score and the verdict are the ones a scan would give.
  */
 
 export interface InspectOptions {
@@ -228,6 +228,7 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     const own = opts.allowlist.filter((e) => e.package === id);
     warnings.push(...applyAllowlist(finding ? [finding] : [], own, opts.failOn, now()));
   }
+  if (finding) warnings.push(...unjudged([finding], opts.failOn));
   if (finding && facts?.previous) finding.previous = facts.previous.version;
 
   return {
@@ -456,10 +457,10 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
   const advisories = i.finding?.advisories ?? [];
   if (advisories.length === 0) out.push('  none known to OSV');
   for (const a of advisories) {
-    const head = `${a.id}${a.severity ? ` (${a.severity})` : ''}${a.malicious ? ' MALWARE' : ''}, score ${a.score}`;
+    const head = `${a.id}${a.malicious ? ' MALWARE' : ''}`;
     out.push(`  ${clean(head)}: ${clean(a.summary ?? '', 100)}`);
     out.push(`    https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`);
-    if (a.reasons.length > 0) out.push(`    ${clean(reasons(a.reasons))}`);
+    if (!a.malicious) out.push(`    ${clean(ratingText(a))}`);
   }
 
   out.push('', c.bold('Contents'));
@@ -467,7 +468,7 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
   else {
     const found = (i.finding?.signals ?? []).filter((s) => CONTENT_CODES.has(s.code));
     out.push(...(found.length > 0
-      ? found.map((s) => `  ${clean(s.text, 200)} +${s.points}`)
+      ? found.map((s) => `  ${clean(signalText(s), 220)}`)
       : ['  no new capability in install-time code, no new executable or obfuscated file']));
   }
 
@@ -482,12 +483,12 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
     }
   }
 
-  out.push('', `${c.bold('Score')} ${i.finding?.score ?? 0}`);
-  const why = [...(i.finding?.signals ?? []), ...(i.finding?.reasons ?? [])];
-  out.push(...(why.length > 0 ? why.map((s) => `  ${clean(reasons([s]))}`) : ['  nothing found']));
+  out.push('', `${c.bold('Hijack score')} ${i.finding?.hijackScore ?? 0}`);
+  const why = i.finding?.signals ?? [];
+  out.push(...(why.length > 0 ? why.map((s) => `  ${clean(signalText(s))}`) : ['  no signal of a takeover']));
   for (const text of i.finding ? allowedText(i.finding) : []) out.push(`  ${text}`);
   if (i.finding?.failing) {
-    const action = actionFor(i.finding, i.lockfile?.path ?? 'package-lock.json');
+    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn });
     const color = action.kind === 'hijack' || action.kind === 'advisory' ? c.yellow : c.red;
     out.push(
       '',
@@ -497,7 +498,7 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
     );
   }
   const id = clean(`${i.package.name}@${i.package.version}`);
-  const verdict = `${id} ${i.failed ? 'blocks an install' : 'does not block an install'}, score ${i.finding?.score ?? 0}`;
+  const verdict = `${id} ${i.failed ? 'blocks an install' : 'does not block an install'}${i.finding ? ` (${badge(i.finding)})` : ''}`;
   out.push('', ...verdictLines(i, verdict, c, widthOf(style)));
   return `${out.join('\n')}\n`;
 }
@@ -505,19 +506,14 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
 /** The verdict on one line: stderr with `--json -`. */
 export function inspectSummary(i: Inspection, color = false): string {
   const c = paint(color);
-  const policy = typeof i.failOn === 'number' ? `score >= ${i.failOn}` : i.failOn;
   const verdict = i.failed ? c.bold(c.red('FAIL')) : c.green('PASS');
   const pkg = clean(`${i.package.name}@${i.package.version}`);
-  return `${pkg}: score ${i.finding?.score ?? 0} at --fail-on ${policy}: ${verdict}`;
+  return `${pkg}: ${i.finding ? badge(i.finding) : 'nothing found'}, at --fail-on ${i.failOn}: ${verdict}`;
 }
 
 function row(label: string, value: string | readonly string[]): string[] {
   const items = typeof value === 'string' ? [value] : value;
   return items.map((item, n) => `  ${(n === 0 ? label : '').padEnd(13)} ${clean(item, 200)}`);
-}
-
-function reasons(list: readonly Reason[]): string {
-  return list.map((r) => (r.points === 0 ? r.text : `${r.text} ${r.points > 0 ? '+' : ''}${r.points}`)).join('; ');
 }
 
 /** `2026-12-21 08:26 UTC`. */

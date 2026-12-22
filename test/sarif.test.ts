@@ -3,18 +3,18 @@ import { describe, it } from 'node:test';
 
 import { RESULT_LIMIT, toSarif } from '../src/sarif.ts';
 import type { Report } from '../src/scan.ts';
-import type { FailOn, Finding, ScoredAdvisory } from '../src/score.ts';
+import type { FailOn, Finding, RatedAdvisory } from '../src/score.ts';
 import type { Signal } from '../src/types.ts';
 
-const adv = (id: string, over: Partial<ScoredAdvisory> = {}): ScoredAdvisory => ({
-  id, cves: [], malicious: false, score: 15, reasons: [], severity: 'HIGH', summary: 'Bad thing', ...over,
+const adv = (id: string, over: Partial<RatedAdvisory> = {}): RatedAdvisory => ({
+  id, cves: [], malicious: false, severity: 'HIGH', cvss: { score: 7.5, version: '3.1', vector: '' }, summary: 'Bad thing', ...over,
 });
 const sig = (code: Signal['code'], points: number, url?: string): Signal => ({ code, text: `${code} text`, points, ...(url && { url }) });
 const finding = (over: Partial<Finding> = {}): Finding => {
   const signals = over.signals ?? [];
   const hijackScore = signals.reduce((sum, s) => sum + s.points, 0);
   return {
-    name: 'lib', version: '1.0.0', dev: false, paths: ['node_modules/lib'], score: hijackScore, reasons: [], signals, hijackScore,
+    name: 'lib', version: '1.0.0', dev: false, paths: ['node_modules/lib'], signals, hijackScore,
     malicious: false, kev: false, failing: hijackScore >= 50, advisories: [], line: 12, ...over,
   };
 };
@@ -42,9 +42,12 @@ describe('toSarif', () => {
     assert.deepEqual(r.results[3]?.locations, [
       { physicalLocation: { artifactLocation: { uri: 'app/package-lock.json' }, region: { startLine: 40, startColumn: 1, endLine: 40, endColumn: 2 } } },
     ]);
-    assert.equal(r.results[2]?.message.text, 'lib@1.0.0: Bad thing (GHSA-1). Upgrade to 1.0.2.');
+    assert.equal(r.results[2]?.message.text, 'lib@1.0.0: Bad thing (GHSA-1; CVSS 7.5 HIGH, no EPSS score). Upgrade to 1.0.2.');
     assert.equal(r.automationDetails.id, 'deepwatch/app/package-lock.json/');
-    assert.equal(r.tool.driver.rules[2]?.properties['security-severity'], '8.0');
+    assert.equal(r.tool.driver.rules[2]?.properties['security-severity'], '7.5', 'the CVSS score');
+    const kev = { cve: 'CVE-1', dateAdded: '2026-01-02', knownRansomware: false };
+    const [rule] = run(report([finding({ kev: true, advisories: [adv('GHSA-2', { kev, cvss: undefined })] })])).tool.driver.rules;
+    assert.deepEqual(rule?.properties, { tags: ['security', 'vulnerability', 'cisa-kev'], 'security-severity': '8.0' }, 'without a CVSS score, the level');
   });
 
   it('leaves weak registry signals out, but never strong ones or lockfile problems', () => {
@@ -55,9 +58,9 @@ describe('toSarif', () => {
   });
 
   it('takes the level from --fail-on', () => {
-    const malware = finding({ malicious: true, failing: true, advisories: [adv('MAL-1', { malicious: true, score: 100 }), adv('GHSA-1')] });
+    const malware = finding({ malicious: true, failing: true, advisories: [adv('MAL-1', { malicious: true }), adv('GHSA-1')] });
     assert.deepEqual(ids(report([malware])), ['error MAL-1', 'warning GHSA-1']);
-    assert.deepEqual(ids(report([malware], 10)), ['error MAL-1', 'error GHSA-1']);
+    assert.deepEqual(ids(report([malware], 'cvss:7')), ['error MAL-1', 'error GHSA-1']);
   });
 
   it('leaves out what the allowlist accepts: GitHub ignores suppressions', () => {
@@ -83,7 +86,7 @@ describe('toSarif', () => {
   it('shows text from outside as text', () => {
     const evil = finding({ name: 'x\u001b[2J', advisories: [adv('GHSA-1', { summary: '[click](https://evil.example) {0} <img src=x>\u202e' })] });
     const r = run(report([evil]));
-    assert.equal(r.results[0]?.message.text, 'x \\[2J@1.0.0: \\[click\\](https://evil.example) (0) <img src=x> (GHSA-1).');
+    assert.equal(r.results[0]?.message.text, 'x \\[2J@1.0.0: \\[click\\](https://evil.example) (0) <img src=x> (GHSA-1; CVSS 7.5 HIGH, no EPSS score).');
     assert.match(r.tool.driver.rules[0]?.help.markdown ?? '', /^\\\[click\\\]\(https:\/\/evil\.example\) \{0\} \\<img src=x\\>/);
   });
 

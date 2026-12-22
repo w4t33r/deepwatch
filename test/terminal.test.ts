@@ -2,20 +2,20 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { Report } from '../src/scan.ts';
-import type { FailOn, Finding, ScoredAdvisory } from '../src/score.ts';
+import type { FailOn, Finding, RatedAdvisory } from '../src/score.ts';
 import { progressLine, renderReport, ROW_LIMIT } from '../src/terminal.ts';
 import type { Signal } from '../src/types.ts';
 
-const adv = (over: Partial<ScoredAdvisory> = {}): ScoredAdvisory => ({
-  id: 'GHSA-x', cves: [], malicious: false, score: 15, reasons: [], severity: 'HIGH', summary: 'Bad thing', ...over,
+const adv = (over: Partial<RatedAdvisory> = {}): RatedAdvisory => ({
+  id: 'GHSA-x', cves: [], malicious: false, severity: 'HIGH', cvss: { score: 7.5, version: '3.1', vector: '' }, epss: { epss: 0.012, percentile: 0.9 }, summary: 'Bad thing', ...over,
 });
 const sig = (code: Signal['code'], text: string, points: number): Signal => ({ code, text, points });
 const finding = (over: Partial<Finding> = {}): Finding => {
   const signals = over.signals ?? [];
   const hijackScore = signals.reduce((n, s) => n + s.points, 0);
   return {
-    name: 'pkg', version: '1.0.0', dev: false, paths: ['node_modules/pkg'], score: Math.max(15, hijackScore), reasons: [{ text: 'HIGH', points: 15 }],
-    signals, hijackScore, malicious: false, kev: false, failing: false, advisories: signals.length > 0 ? [] : [adv()], line: 7, ...over,
+    name: 'pkg', version: '1.0.0', dev: false, paths: ['node_modules/pkg'],
+    ...(signals.length === 0 && { cvss: 7.5, epss: 0.012 }), signals, hijackScore, malicious: false, kev: false, failing: false, advisories: signals.length > 0 ? [] : [adv()], line: 7, ...over,
   };
 };
 const report = (findings: Finding[], failOn: FailOn = 'suspect'): Report => ({
@@ -30,7 +30,7 @@ const report = (findings: Finding[], failOn: FailOn = 'suspect'): Report => ({
   warnings: [], findings,
 });
 const malware = (name: string, over: Partial<Finding> = {}) =>
-  finding({ name, score: 100, malicious: true, failing: true, advisories: [adv({ id: 'MAL-1', malicious: true })], introducedBy: [`${name}@1.0.0`], ...over });
+  finding({ name, malicious: true, failing: true, advisories: [adv({ id: 'MAL-1', malicious: true })], introducedBy: [`${name}@1.0.0`], ...over });
 const hijack = finding({
   name: 'taken', failing: true, previous: '0.9.0', introducedBy: ['app@1.0.0'],
   signals: [sig('fresh', 'published 3 h ago', 20), sig('new-install-script', 'new install script: postinstall "node setup.js"', 40)],
@@ -42,14 +42,14 @@ describe('renderReport', () => {
     const order = ['deepwatch 0.5.0  package-lock.json', '✔ Lockfile', '✖ Advisories', '✖ Registry', 'Does not block', '✖ HIJACK?', '✖ MALWARE', '✖ FAIL'];
     const at = order.map((o) => text.indexOf(o));
     assert.ok(at.every((n, i) => n >= 0 && (i === 0 || n > (at[i - 1] as number))), text);
-    assert.match(text, /\n   15  old@1\.0\.0  HIGH vulnerability, fixed in 2\.0\.0\n/);
+    assert.match(text, /\n  old@1\.0\.0  vulnerability, CVSS 7\.5 HIGH, EPSS 1\.2%, fixed in 2\.0\.0\n/);
     assert.match(text, /\n✖ FAIL  2 of 30 packages block this install\n +--fail-on suspect blocks malware, [^\n]*\n$/);
   });
 
   it('shows how signals add up, where the package is, and commands whole on their own line', () => {
     const text = renderReport(report([hijack]), { width: 80 });
     assert.ok(text.includes([
-      '  taken@1.0.0  score 60',
+      '  taken@1.0.0  hijack score 60',
       '    where  package-lock.json:7, comes in through app@1.0.0',
       '    why    published 3 h ago +20',
       '           new install script: postinstall "node setup.js" +40',
@@ -72,20 +72,21 @@ describe('renderReport', () => {
 
   it('cuts long lists with a count, except what the allowlist accepts', () => {
     const many = Array.from({ length: ROW_LIMIT + 5 }, (_, i) => finding({ name: `p${i}` }));
-    const accepted = finding({ name: 'accepted', score: 1, allowed: [{ id: 'GHSA-x', reason: 'not used', expires: '2027-01-01' }] });
+    const accepted = finding({ name: 'accepted', allowed: [{ id: 'GHSA-x', reason: 'not used', expires: '2027-01-01' }] });
     const text = renderReport(report([...many, accepted]));
     assert.match(text, /Does not block  21 packages/);
     assert.match(text, /accepted@1\.0\.0 [^]*allowed until 2027-01-01 \(not used\): GHSA-x/);
-    assert.match(text, /\n +and 6 more with lower scores: --verbose shows them all\n/);
+    assert.match(text, /\n +and 6 less serious: --verbose shows them all\n/);
     const all = renderReport(report([...many, accepted]), { verbose: true });
     assert.match(all, /p19@1\.0\.0/);
-    assert.match(all, /score: HIGH \+15/);
-    assert.doesNotMatch(all, /more with lower scores/);
+    assert.match(all, /GHSA-x: CVSS 7\.5 HIGH, EPSS 1\.2%\n/);
+    assert.doesNotMatch(all, /less serious/);
   });
 
   it('says what passed and which rule decided', () => {
     assert.match(renderReport(report([])), /✔ PASS  nothing blocks this install \(30 packages\)\n/);
-    assert.match(renderReport(report([finding()], 40)), /✔ PASS  .*1 worth a look\)\n +--fail-on 40 blocks any score of 40 or more\n$/);
+    const passed = renderReport(report([finding()], 'cvss:9')).replace(/\s+/g, ' ');
+    assert.match(passed, /✔ PASS .*1 worth a look\) --fail-on cvss:9 blocks malware, .*, and vulnerabilities with CVSS 9 or more $/);
     assert.match(renderReport(report([finding()], 'none')), /--fail-on none never blocks\n$/);
   });
 

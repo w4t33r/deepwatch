@@ -95,8 +95,8 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 4: entries carry `checkedAt`, and nothing younger than the cooldown is kept. */
-const CACHE_VERSION = 4;
+/** 5: hooks that run or install a package outside the lockfile are risky (scripts.ts). */
+const CACHE_VERSION = 5;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;

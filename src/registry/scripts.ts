@@ -23,6 +23,18 @@ const RULES: ReadonlyArray<{ why: string; test: (command: string) => boolean }> 
     why: 'pipes a download into a shell',
     test: (c) => /\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\b(?:curl|wget)\b[^|;&]*\|\s*node\b/.test(c),
   },
+  {
+    // What npx fetches is not in the lockfile, so nothing pins or checks it. `only-allow`
+    // is a guard for the package's own developers that many publish by mistake.
+    why: 'runs a package that is not in the lockfile',
+    test: (c) =>
+      /\b(?:npx|bunx|pnpx)\s|\b(?:pnpm|yarn)\s+dlx\s|\bnpm\s+(?:exec|x)\s|\bbun\s+x\s/.test(c) &&
+      !/\s--no(?:-install)?\s|\bonly-allow\b|\bnode-gyp\b/.test(c),
+  },
+  {
+    why: 'installs packages that are not in the lockfile',
+    test: (c) => /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add)\s+(?:-\S+\s+)*[@\w]/.test(c),
+  },
   { why: 'downloads a file', test: (c) => /\b(?:curl|wget|Invoke-WebRequest|iwr)\b/i.test(c) },
   { why: 'runs PowerShell', test: (c) => /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(c) },
   { why: 'opens a raw TCP connection', test: (c) => /\/dev\/tcp\//.test(c) },

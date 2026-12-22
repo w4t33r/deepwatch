@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { InputError, ServiceError } from '../errors.ts';
 import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
+import { isRemoteSpec } from '../lockfile/spec.ts';
 import { mapLimit } from '../pool.ts';
 import { compareVersions } from '../semver.ts';
 import type { LockedPackage } from '../types.ts';
@@ -18,6 +19,8 @@ export interface VersionFacts {
   provenance: boolean;
   /** Names in `dependencies` and `optionalDependencies`; absent when there are none. */
   dependencies?: string[];
+  /** Those of them that come from git or a URL instead of the registry. */
+  remoteDependencies?: string[];
   /** Where the provenance says it was built. Read only when both versions have provenance. */
   provenanceSource?: ProvenanceSource;
 }
@@ -28,6 +31,10 @@ export interface ProvenanceSource {
   repository: string;
   /** Path of the workflow file, e.g. `.github/workflows/release.yml`. */
   workflow: string;
+  /** What was built, e.g. `refs/heads/main` or `refs/tags/v1.2.3`. */
+  ref?: string;
+  /** What started the workflow, e.g. `push`. */
+  event?: string;
 }
 
 export interface RegistryFacts {
@@ -72,6 +79,13 @@ export interface RegistryFacts {
    * this flag is kept, never the account's name; looked up within the cooldown.
    */
   newPublisher?: boolean;
+  /**
+   * The previous version was published by CI (npm's trusted publishing), this one with a
+   * person's token; looked up within the cooldown.
+   */
+  leftTrustedPublisher?: boolean;
+  /** Days from the package's very first version to this one; looked up within the cooldown. */
+  packageDays?: number;
 }
 
 export interface RegistryOptions {
@@ -95,8 +109,8 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 5: hooks that run or install a package outside the lockfile are risky (scripts.ts). */
-const CACHE_VERSION = 5;
+/** 6: dependencies from outside the registry, and the branch and event of a build. */
+const CACHE_VERSION = 6;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
@@ -322,6 +336,10 @@ export async function lookup(
       if (burst > 0) facts.burst = burst;
       const dormant = daysSinceLastRelease(settled ?? times, pkg.version);
       if (dormant !== undefined) facts.dormantDays = dormant;
+      // A registry that lists some publish times only says nothing about the package's age.
+      const complete = Object.keys(versions).every((v) => typeof times[v] === 'string');
+      const days = complete ? daysSinceFirstRelease(times, pkg.version) : undefined;
+      if (days !== undefined) facts.packageDays = days;
     }
     if (isObject(full) && isFirstByPublisher({ ...full, time: settled ?? times }, pkg.version)) {
       facts.newPublisher = true;
@@ -331,6 +349,9 @@ export async function lookup(
   const last = versionBefore(versions, pkg.version);
   const previous = (settled && versionBefore(versions, pkg.version, settled)) ?? last;
   if (previous) facts.previous = previous;
+  if (previous && docs.full !== undefined && leftTrustedPublisher(docs.full, pkg.version, previous.version)) {
+    facts.leftTrustedPublisher = true;
+  }
   if (last && last.version !== previous?.version) facts.skipped = last;
 
   // A scan compares sources only when both versions have provenance; inspect shows each.
@@ -399,8 +420,8 @@ async function removedTimeline(
 
 /**
  * The facts a scan would have collected, from deep ones: nothing but the upload time for
- * an upload older than the comparison window, no publish time or publisher outside the
- * cooldown. Gives `inspect` the same score as `scan`.
+ * an upload older than the comparison window, nothing that only the full
+ * packument tells outside the cooldown. Gives `inspect` the same score as `scan`.
  */
 export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, compareDays = 30): RegistryFacts {
   if (facts.removed) return facts;
@@ -409,7 +430,15 @@ export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, c
     return { ...(facts.uploadedAt !== undefined && { uploadedAt: facts.uploadedAt }), old: true };
   }
   if (age >= cooldownHours * HOUR_MS) {
-    const { publishedAt: _p, newPublisher: _n, burst: _b, dormantDays: _d, ...rest } = facts;
+    const {
+      publishedAt: _p,
+      newPublisher: _n,
+      burst: _b,
+      dormantDays: _d,
+      leftTrustedPublisher: _t,
+      packageDays: _a,
+      ...rest
+    } = facts;
     return rest;
   }
   return facts;
@@ -447,6 +476,28 @@ export function daysSinceLastRelease(time: Readonly<Record<string, unknown>>, ve
     if (!Number.isNaN(at) && at < t0 && at > last) last = at;
   }
   return last === -Infinity ? undefined : Math.floor((t0 - last) / DAY_MS);
+}
+
+/** Whole days from the package's first version to `version`: 0 for the first one itself. */
+export function daysSinceFirstRelease(time: Readonly<Record<string, unknown>>, version: string): number | undefined {
+  const at = Date.parse(String(time[version]));
+  // npm keeps the times of removed versions, so unpublishing does not make an old package new.
+  const all = Object.entries(time)
+    .filter(([v]) => v !== 'modified')
+    .map(([, t]) => Date.parse(String(t)))
+    .filter((t) => !Number.isNaN(t));
+  return Number.isNaN(at) || all.length === 0 ? undefined : Math.max(0, Math.floor((at - Math.min(...all)) / DAY_MS));
+}
+
+/** Whether CI published `previous` as a trusted publisher and somebody's token published `version`. */
+function leftTrustedPublisher(full: unknown, version: string, previous: string): boolean {
+  const versions = isObject(full) && isObject(full['versions']) ? full['versions'] : {};
+  const user = (v: string) => {
+    const raw = versions[v];
+    return isObject(raw) && isObject(raw['_npmUser']) ? raw['_npmUser'] : undefined;
+  };
+  const by = user(version);
+  return by !== undefined && by['trustedPublisher'] === undefined && user(previous)?.['trustedPublisher'] !== undefined;
 }
 
 /** installHooks, or undefined when the registry will not serve that manifest (4xx). */
@@ -531,7 +582,7 @@ async function provenanceSource(
 }
 
 /**
- * The repository and workflow of the SLSA provenance in an npm attestations document:
+ * The repository, workflow, ref and event of the SLSA provenance in an npm attestations document:
  * `predicate.buildDefinition.externalParameters.workflow` (SLSA v1), or
  * `predicate.invocation.configSource` (v0.2, the first npm provenance).
  */
@@ -551,11 +602,24 @@ export function readProvenance(doc: unknown): ProvenanceSource | undefined {
     const predicate = isObject(statement) && isObject(statement['predicate']) ? statement['predicate'] : {};
     const v1 = dig(predicate, 'buildDefinition', 'externalParameters', 'workflow');
     if (typeof v1?.['repository'] === 'string' && typeof v1['path'] === 'string') {
-      return { repository: normalizeRepo(v1['repository']), workflow: v1['path'] };
+      const event = dig(predicate, 'buildDefinition', 'internalParameters', 'github')?.['event_name'];
+      return {
+        repository: normalizeRepo(v1['repository']),
+        workflow: v1['path'],
+        ...(typeof v1['ref'] === 'string' && { ref: v1['ref'] }),
+        ...(typeof event === 'string' && { event }),
+      };
     }
     const v02 = dig(predicate, 'invocation', 'configSource');
     if (typeof v02?.['uri'] === 'string' && typeof v02['entryPoint'] === 'string') {
-      return { repository: normalizeRepo(v02['uri']), workflow: v02['entryPoint'] };
+      const ref = /@(refs\/.+)$/.exec(v02['uri'])?.[1];
+      const event = dig(predicate, 'invocation', 'environment')?.['GITHUB_EVENT_NAME'];
+      return {
+        repository: normalizeRepo(v02['uri']),
+        workflow: v02['entryPoint'],
+        ...(ref !== undefined && { ref }),
+        ...(typeof event === 'string' && { event }),
+      };
     }
   }
   return undefined;
@@ -597,6 +661,10 @@ function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
   if (typeof dist['unpackedSize'] === 'number') facts.unpackedSize = dist['unpackedSize'];
   const deps = [raw['dependencies'], raw['optionalDependencies']].flatMap((d) => (isObject(d) ? Object.keys(d) : []));
   if (deps.length > 0) facts.dependencies = [...new Set(deps)].sort();
+  const remote = [raw['dependencies'], raw['optionalDependencies']].flatMap((d) =>
+    isObject(d) ? Object.entries(d).flatMap(([n, spec]) => (typeof spec === 'string' && isRemoteSpec(spec) ? [n] : [])) : [],
+  );
+  if (remote.length > 0) facts.remoteDependencies = [...new Set(remote)].sort();
   return facts;
 }
 

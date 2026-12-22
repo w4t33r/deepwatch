@@ -96,6 +96,10 @@ export interface Inspection {
     };
     /** No earlier version was published by this npm account (the account's name is not kept). */
     firstByPublisher?: boolean;
+    /** The previous version was published by CI (trusted publishing), this one was not. */
+    leftTrustedPublisher?: boolean;
+    /** Days from the package's first version to this one. */
+    packageDays?: number;
   };
   lockfile?: {
     path: string;
@@ -342,6 +346,8 @@ function registryView(
     ...(facts.previous?.provenanceSource && { previousSource: facts.previous.provenanceSource }),
   };
   if (facts.newPublisher) view.firstByPublisher = true;
+  if (facts.leftTrustedPublisher) view.leftTrustedPublisher = true;
+  if (facts.packageDays !== undefined) view.packageDays = facts.packageDays;
   return view;
 }
 
@@ -433,7 +439,10 @@ export function renderInspection(i: Inspection, style: Style = {}): string {
     out.push(
       ...row(
         'publisher',
-        r.firstByPublisher ? 'first release by this npm account' : 'no sign of a new npm account',
+        [
+          r.firstByPublisher ? 'first release by this npm account' : 'no sign of a new npm account',
+          ...(r.leftTrustedPublisher ? ['with a personal token, while CI published the previous version'] : []),
+        ].join(', '),
       ),
     );
   }

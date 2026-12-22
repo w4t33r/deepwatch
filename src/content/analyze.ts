@@ -12,6 +12,7 @@ export const CONTENT_POINTS = {
   integrityMismatch: 60,
   manifestMismatch: 50,
   capabilityAdded: 40,
+  riskyBuildFile: 40,
   obfuscated: 30,
   newBinary: 25,
 } as const;
@@ -22,7 +23,7 @@ export interface RegistryView {
   dependencies?: readonly string[];
 }
 
-export type Capability = 'network' | 'exec' | 'secrets' | 'decode-eval' | 'obfuscated';
+export type Capability = 'network' | 'exec' | 'secrets' | 'decode-eval' | 'obfuscated' | 'editor-hook' | 'self-delete';
 
 const LABELS: Record<Capability, string> = {
   network: 'uses the network',
@@ -30,6 +31,8 @@ const LABELS: Record<Capability, string> = {
   secrets: 'reads tokens or credentials',
   'decode-eval': 'evaluates decoded code',
   obfuscated: 'is obfuscated',
+  'editor-hook': 'touches editor or AI agent settings that run commands',
+  'self-delete': 'deletes itself',
 };
 
 const NET_MODULES = '(?:node:)?(?:https?|http2|net|tls|dns|dgram)';
@@ -40,6 +43,10 @@ const RULES: Record<Exclude<Capability, 'decode-eval' | 'obfuscated'>, RegExp> =
   exec: /\bchild_process\b|\bexecSync\s*\(|\bspawnSync\s*\(/,
   secrets:
     /\.npmrc\b|\bNPM_TOKEN\b|\bNODE_AUTH_TOKEN\b|\bGITHUB_TOKEN\b|\bGH_TOKEN\b|\bAWS_SECRET_ACCESS_KEY\b|\.aws\/credentials|\.ssh\/|\bid_rsa\b|JSON\.stringify\(\s*process\.env\s*\)|Object\.(?:keys|entries|values)\(\s*process\.env\s*\)|\btrufflehog\b/i,
+  // Settings that run a command when a project is opened: the worms of 2026 come back this way.
+  'editor-hook': /\.claude\/settings|\bSessionStart\b|\bfolderOpen\b|\.cursor\/rules|\.vscode\/tasks\.json/,
+  // As the dropper of the axios takeover did, to leave a clean package behind.
+  'self-delete': /\b(?:unlink|rm)(?:Sync)?\(\s*__filename\b/,
 };
 /** What reaches out in a shell script; running commands is all a shell script does. */
 const SHELL_NETWORK = /\b(?:curl|wget|nc|ncat)\s|\/dev\/tcp\//;
@@ -68,6 +75,9 @@ const INVISIBLE_CLASS =
   '[\\u034f\\u115f\\u1160\\u180b-\\u180f\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\u{e0000}-\\u{e0fff}]';
 const INVISIBLE = new RegExp(INVISIBLE_CLASS, 'gu');
 const INVISIBLE_RUN = new RegExp(`(?<!${INVISIBLE_CLASS})${INVISIBLE_CLASS}{16}`, 'u');
+
+/** Capabilities install-time code has no business gaining, each on its own. */
+const SERIOUS: ReadonlySet<Capability> = new Set(['secrets', 'decode-eval', 'editor-hook', 'self-delete']);
 
 const JS = /\.(?:c|m)?js$/;
 
@@ -112,7 +122,7 @@ export function analyzeContents(
   const now = installCapabilities(current);
   const before = previous ? installCapabilities(previous) : new Map<Capability, Evidence>();
   const added = [...now.keys()].filter((c) => !before.has(c));
-  const serious = added.filter((c) => c === 'secrets' || c === 'decode-eval');
+  const serious = added.filter((c) => SERIOUS.has(c));
   const reachesOut =
     previous !== undefined && now.has('exec') && now.has('network') && !(before.has('exec') && before.has('network'));
   if (serious.length > 0 || reachesOut) {
@@ -124,6 +134,16 @@ export function analyzeContents(
         `install-time code now ${caps.map((c) => LABELS[c]).join(', ')} ` +
         `(${where(evidence)})${previous ? `; ${clean(previous.version, 40)} did not` : ' in a first release'}`,
       points: CONTENT_POINTS.capabilityAdded,
+    });
+  }
+
+  const known = new Set(previous ? installCode(previous).riskyBuild.map((r) => r.why) : []);
+  const builds = installCode(current).riskyBuild.filter((r) => !known.has(r.why));
+  if (builds.length > 0) {
+    signals.push({
+      code: 'risky-build-file',
+      text: `${clean((builds[0] as { file: string }).file, 80)} ${builds.map((r) => r.why).join(', ')}; npm runs it at install without an install script`,
+      points: CONTENT_POINTS.riskyBuildFile,
     });
   }
 

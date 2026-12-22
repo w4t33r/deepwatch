@@ -330,7 +330,7 @@ describe('deepwatch scan', () => {
     const cached = `${NPM}/left-pad/-/left-pad-1.3.0.tgz`;
     await mkdir(join(cwd, '.deepwatch-cache'));
     await writeFile(join(cwd, '.deepwatch-cache/registry.json'), JSON.stringify({
-      v: 4,
+      v: 5,
       entries: { [cached]: { checkedAt: '2026-12-20T12:59:00Z', facts: { uploadedAt: '2020-01-01T00:00:00.000Z', old: true } } },
     }));
     const net = network();

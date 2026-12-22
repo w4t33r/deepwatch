@@ -44,8 +44,8 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-/** 3: code hidden behind spaces or in invisible characters counts as obfuscated. */
-const CACHE_VERSION = 3;
+/** 4: binding.gyp is followed; editor settings and self-deletion count as capabilities. */
+const CACHE_VERSION = 4;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;

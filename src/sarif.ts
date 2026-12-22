@@ -40,6 +40,7 @@ const RULES: Record<SignalCode, { title: string; severity: number }> = {
   'manifest-mismatch': { title: 'Tarball differs from the registry metadata', severity: 8.5 },
   'install-capability-added': { title: 'Install-time code gained a capability', severity: 8 },
   'obfuscated-code': { title: 'New obfuscated code', severity: 7.5 },
+  'risky-build-file': { title: 'Build file that runs a hidden command', severity: 8.5 },
   'new-binary': { title: 'New executable file', severity: 6 },
   'content-integrity-mismatch': { title: 'Tarball does not match the lockfile integrity', severity: 9 },
   'public-name-clash': { title: 'Private package name is taken on npmjs', severity: 7 },

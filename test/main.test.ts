@@ -292,6 +292,7 @@ describe('deepwatch scan', () => {
       lockfileIssues: 0,
       contentChecked: 0,
       failing: 2,
+      allowed: 0,
     });
     assert.equal(report.intel?.epss.pastScoreDate, '2026-11-20');
     const lodash = report.findings.find((f) => f.name === 'lodash');
@@ -308,7 +309,7 @@ describe('deepwatch scan', () => {
     const lines = (await readFile(csv, 'utf8')).trim().split('\r\n');
     assert.equal(
       lines[0],
-      'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons,hijack_score,signals,introduced_by',
+      'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons,hijack_score,signals,introduced_by,allowed',
     );
     assert.equal(lines.length, 4);
   });
@@ -339,6 +340,21 @@ describe('deepwatch scan', () => {
     assert.match(err.join(''), /warning: \.deepwatch-cache in this folder is no longer used/);
     assert.ok(net.calls.some((c) => c.method === 'HEAD' && c.url === cached), 'the committed cache is not read');
     assert.equal((await readdir(xdg)).length > 0 || process.platform === 'darwin', true);
+  });
+
+  it('takes accepted risk from --allowlist, and only from there', async () => {
+    const file = join(await tempDir(), 'allow.json');
+    const id = 'GHSA-35jh-r3h4-6jhm';
+    const lodash = { package: 'lodash@4.17.20', ids: [id], reason: 'template() is not used', expires: '2027-03-01' };
+    await writeFile(file, JSON.stringify({ allow: [lodash] }));
+    const { code, stdout, stderr } = await run(['scan', LOCK, '--allowlist', file, '--json', '-']);
+    assert.equal(code, 1, 'malware still fails');
+    const report = JSON.parse(stdout) as Report;
+    const f = report.findings.find((x) => x.name === 'lodash');
+    assert.deepEqual(f?.allowed, [{ id, reason: 'template() is not used', expires: '2027-03-01' }], stderr);
+    await writeFile(file, '{"allow": [{}]}');
+    assert.equal((await run(['scan', LOCK, '--allowlist', file])).code, 2, 'a broken allowlist is no verdict');
+    assert.equal((await run(['scan', LOCK, '--allowlist', `${file}.missing`])).code, 2);
   });
 
   it('exits 2 when OSV is down', async () => {

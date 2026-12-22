@@ -9,6 +9,9 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Added
 
+- `--allowlist <file>` for `scan` and `inspect`: accepted risk, as exact versions with the
+  advisories or signals it is about, a reason and a last day. It stays in the report
+  (`allowed`), and does not fail the scan. Malware cannot be allowed.
 - The GitHub step summary draws how each failing package gets into the project: a Mermaid
   diagram, which GitHub renders itself, with the shortest chain from a direct dependency.
   The JSON report has the chain as `introducedPath`.

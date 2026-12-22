@@ -223,6 +223,17 @@ describe('inspect and scan', () => {
     assert.deepEqual((await run('lodahs@1.0.0', old())).finding?.signals.map((s) => s.code), ['typosquat'], 'without a lockfile');
   });
 
+  it('agree on accepted risk', async () => {
+    const accepted = { package: 'lib@1.0.1', reason: 'reviewed', expires: '2027-01-01' };
+    const codes = (await run('lib@1.0.1', registry(3))).finding?.signals.map((s) => s.code) ?? [];
+    const allow = (ids: string[]) => run('lib@1.0.1', registry(3), { allowlist: [{ ...accepted, ids }, { ...accepted, package: 'other@1.0.0', ids: ['fresh'] }] });
+    const all = await allow(codes);
+    assert.equal(all.failed, false);
+    assert.match(renderInspection(all), /\n  allowed until 2027-01-01 \(reviewed\): /);
+    assert.ok(all.warnings.every((w) => !w.includes('other@1.0.0')), 'entries for other packages are not its business');
+    assert.equal((await allow(['fresh'])).failed, true);
+  });
+
   it('agree on dependency confusion', async () => {
     const packages = { '': { dependencies: { '@corp/tool': '^1.0.0' } }, 'node_modules/@corp/tool': locked('@corp/tool', '1.0.0', PRIVATE) };
     assert.deepEqual(await both('@corp/tool@1.0.0', packages, `@corp:registry=${PRIVATE}`, old), ['public-name-clash']);

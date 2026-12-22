@@ -28,6 +28,17 @@ export interface ScoredAdvisory {
   reasons: Reason[];
 }
 
+/** One advisory or signal of a finding that the allowlist accepts. */
+export interface Allowed {
+  /** Advisory id or signal code. */
+  id: string;
+  reason: string;
+  /** The last day it holds, `YYYY-MM-DD`. */
+  expires: string;
+  /** For a signal about a lockfile URL. */
+  url?: string;
+}
+
 export interface Finding {
   name: string;
   version: string;
@@ -61,6 +72,8 @@ export interface Finding {
    * direct dependency down to this package.
    */
   introducedPath?: string[];
+  /** What the allowlist accepts: `score` still counts it, `failing` does not. */
+  allowed?: Allowed[];
   failing: boolean;
   advisories: ScoredAdvisory[];
 }
@@ -213,32 +226,52 @@ export function buildFindings(
       .map((a) => scoreAdvisory(a, pkg, intel))
       .sort((a, b) => b.score - a.score || compare(a.id, b.id));
     const pkgSignals = [...(signals.get(id) ?? [])];
-    const top = scored[0];
-    if (!top && pkgSignals.length === 0) continue;
+    if (scored.length === 0 && pkgSignals.length === 0) continue;
 
-    const hijackScore = Math.min(100, pkgSignals.reduce((sum, s) => sum + s.points, 0));
     const finding: Finding = {
       name: pkg.name,
       version: pkg.version,
       dev: pkg.dev,
       paths: pkg.paths,
-      score: Math.max(top?.score ?? 0, hijackScore),
-      reasons: top?.reasons ?? [],
-      signals: pkgSignals,
-      hijackScore,
-      malicious: scored.some((a) => a.malicious),
-      kev: scored.some((a) => a.kev !== undefined),
+      ...totals(scored, pkgSignals),
       failing: false,
-      advisories: scored,
     };
-    const fix = scored.length > 0 ? fixForAll(scored) : undefined;
-    if (fix !== undefined) finding.fix = fix;
     finding.failing = isFailing(finding, failOn);
     findings.push(finding);
   }
   return findings.sort(
     (a, b) => b.score - a.score || compare(a.name, b.name) || compare(a.version, b.version),
   );
+}
+
+/** The part of a finding that follows from its advisories (highest score first) and signals. */
+function totals(
+  advisories: ScoredAdvisory[],
+  signals: Signal[],
+): Pick<Finding, 'score' | 'reasons' | 'signals' | 'hijackScore' | 'malicious' | 'kev' | 'fix' | 'advisories'> {
+  const hijackScore = Math.min(100, signals.reduce((sum, s) => sum + s.points, 0));
+  const fix = advisories.length > 0 ? fixForAll(advisories) : undefined;
+  return {
+    score: Math.max(advisories[0]?.score ?? 0, hijackScore),
+    reasons: advisories[0]?.reasons ?? [],
+    signals,
+    hijackScore,
+    malicious: advisories.some((a) => a.malicious),
+    kev: advisories.some((a) => a.kev !== undefined),
+    ...(fix !== undefined && { fix }),
+    advisories,
+  };
+}
+
+/** The finding without what the allowlist accepts: what the verdict and the advice are about. */
+export function remaining(f: Finding): Finding {
+  const { allowed, fix: _, ...rest } = f;
+  if (!allowed) return f;
+  const kept = (id: string, url?: string) => !allowed.some((a) => a.id === id && a.url === url);
+  return {
+    ...rest,
+    ...totals(f.advisories.filter((a) => kept(a.id)), f.signals.filter((s) => kept(s.code, s.url))),
+  };
 }
 
 /** The highest of the per-advisory fixes, if every advisory has one (malware never does). */

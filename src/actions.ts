@@ -1,6 +1,6 @@
 import { isUrlSignal } from './lockfile/tamper.ts';
 import type { Report } from './scan.ts';
-import { SUSPECT_THRESHOLD, type Finding, type ScoredAdvisory } from './score.ts';
+import { remaining, SUSPECT_THRESHOLD, type Finding, type ScoredAdvisory } from './score.ts';
 import { clean } from './text.ts';
 import type { Signal } from './types.ts';
 
@@ -46,7 +46,8 @@ export function planActions(report: Report): Action[] {
  * npm removed the version), a lockfile URL that is not what it should be, a likely takeover,
  * a KEV vulnerability. Otherwise whichever of the signals or the advisories gives its score.
  */
-export function actionKind(f: Finding): ActionKind {
+export function actionKind(finding: Finding): ActionKind {
+  const f = remaining(finding);
   if (f.malicious || f.signals.some((s) => s.code === 'removed')) return 'malware';
   if (f.signals.some(isUrlSignal)) return 'tampered';
   const lockfile = points(f.signals.filter(isLockfileSignal));
@@ -57,8 +58,9 @@ export function actionKind(f: Finding): ActionKind {
   return 'advisory';
 }
 
-/** What to do about one finding (as if it failed), for a report on `lockfile`. */
-export function actionFor(f: Finding, lockfile: string): Action {
+/** What to do about one finding (as if it failed), for a report on `lockfile`: allowed parts left out. */
+export function actionFor(finding: Finding, lockfile: string): Action {
+  const f = remaining(finding);
   const kind = actionKind(f);
   const id = `${f.name}@${f.version}`;
   const parents = transitiveParents(f);

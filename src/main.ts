@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
+import { loadAllowlist } from './allowlist.ts';
 import { defaultCacheDir, OLD_CACHE_DIR } from './cache-dir.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
@@ -55,6 +56,8 @@ Options for scan:
   --cooldown <hours>   a release younger than this counts as fresh. Default: 72
   --registry <url>     a registry lockfile URLs may point to, besides npmjs and
                        the .npmrc next to the lockfile (repeatable)
+  --allowlist <file>   accepted risk: findings listed there with a reason and a last
+                       day do not fail the scan (malware always does)
   --json <file>        write the full report as JSON; "-" prints it to stdout
   --csv <file>         write one row per flagged package as CSV
   --offline            take KEV and EPSS from the cache only (OSV and the
@@ -67,8 +70,8 @@ Options for scan:
                        (they are on there; --github turns them on elsewhere)
   --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
 
-Options for inspect: --fail-on, --cooldown, --json, --offline, --no-content,
---cache-dir and --osv-url as for scan, and:
+Options for inspect: --fail-on, --cooldown, --allowlist, --json, --offline,
+--no-content, --cache-dir and --osv-url as for scan, and:
   --lockfile <file>    also show the package's entries in this lockfile, checked
                        for tampering
   --registry <url>     the registry to ask. Default: https://registry.npmjs.org
@@ -130,6 +133,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
       content: { type: 'boolean', default: true },
       'cache-dir': { type: 'string' },
       'osv-url': { type: 'string' },
+      allowlist: { type: 'string' },
     },
   });
   if (positionals.length > 1) throw new InputError('scan takes one lockfile');
@@ -145,6 +149,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     offline: values.offline,
     content: values.content,
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
+    ...(values.allowlist !== undefined && { allowlist: await loadAllowlist(values.allowlist) }),
     ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
@@ -200,6 +205,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
       content: { type: 'boolean', default: true },
       'cache-dir': { type: 'string' },
       'osv-url': { type: 'string' },
+      allowlist: { type: 'string' },
     },
   });
   if (positionals.length !== 1) {
@@ -216,6 +222,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     ...(values.registry && { registry: values.registry }),
     ...(values.lockfile && { lockfile: values.lockfile }),
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
+    ...(values.allowlist !== undefined && { allowlist: await loadAllowlist(values.allowlist) }),
     ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),

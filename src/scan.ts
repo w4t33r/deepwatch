@@ -4,6 +4,7 @@ import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
+import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
@@ -28,6 +29,8 @@ export interface ScanOptions {
   cooldownHours?: number;
   /** More registries that lockfile URLs may point to (`--registry`), besides npmjs and .npmrc. */
   registries?: string[];
+  /** Accepted risk (`--allowlist`): left out of the verdict, kept in the report. */
+  allowlist?: readonly AllowEntry[];
   /** Read the tarballs of suspicious versions (`--no-content` turns it off). Default true. */
   content?: boolean;
   /** For `npm_config_registry` and `npm_config_userconfig`. Default: process.env. */
@@ -62,6 +65,8 @@ export interface Report {
     /** Packages whose tarball contents were read (suspicious versions only). */
     contentChecked: number;
     failing: number;
+    /** Findings that would fail without the allowlist. */
+    allowed: number;
   };
   /** Data freshness; absent when no advisory had a CVE to look up. */
   intel?: {
@@ -175,6 +180,8 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   // Every package: a tampered entry may not look like a registry package at all.
   const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
+  const failingAtFirst = findings.filter((f) => f.failing);
+  if (opts.allowlist) warnings.push(...applyAllowlist(findings, opts.allowlist, opts.failOn, now()));
   const lines = new LineFinder(text);
   // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
   const extraRoots = manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]);
@@ -210,6 +217,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       lockfileIssues: findings.filter((f) => f.signals.some((s) => s.code.startsWith('lockfile-'))).length,
       contentChecked,
       failing,
+      allowed: failingAtFirst.filter((f) => !f.failing).length,
     },
     warnings,
     findings,

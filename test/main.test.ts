@@ -90,20 +90,16 @@ describe('deepwatch scan', () => {
   it('fails (exit 1) on malware with the default --fail-on suspect, and explains each row', async () => {
     const { code, stdout, stderr } = await run(['scan', LOCK]);
     assert.equal(code, 1);
-    const rows = stdout.split('\n');
-    assert.match(rows[1] ?? '', /^!\s+100\s+flatmap-stream@0\.1\.1 \(dev\)\s+remove\s+3\s+malware/);
-    assert.match(rows[2] ?? '', /^!\s+100\s+ua-parser-js@0\.7\.29\s+0\.7\.30\s+1\s+malware/);
-    assert.match(
-      rows[3] ?? '',
-      /^\s+26\s+lodash@4\.17\.20\s+4\.18\.0\s+4\s+EPSS 0\.21 \(top 2\.4%\) \+6; EPSS \+0\.11 in 30 days \+5; HIGH \+15$/,
-    );
+    assert.match(stdout, /\n  ✖ Advisories  3 packages with known problems: 2 with malware\n/);
+    assert.match(stdout, /\n  ✔ Registry    nothing unusual/);
     assert.match(
       stdout,
-      /4 package\(s\) checked, 1 not checked, 3 with advisories, 0 with hijack signals, 2 at --fail-on suspect: FAIL/,
+      /\nDoes not block  1 package\n   26  lodash@4\.17\.20  4 vulnerabilities, worst HIGH, likely to be exploited \(EPSS top 2\.4%\), fixed\s+in 4\.18\.0\n/,
     );
+    assert.match(stdout, /\n✖ FAIL  2 of 5 packages block this install; 1 not checked\n/);
     assert.match(stderr, /warning: 1 package\(s\) not from the registry were not checked: from-git@1\.0\.0 \(git\)/);
-    assert.match(stdout, /\nACTION REQUIRED: 2 package\(s\)\n\nMALWARE  flatmap-stream@0\.1\.1 \(dev\)\n/);
-    assert.match(stdout, /\nMALWARE  ua-parser-js@0\.7\.29\n[^]*Upgrade to 0\.7\.30, or drop the package that depends on it/);
+    assert.match(stdout, /\n✖ MALWARE  2 packages: [^\n]*\n\n  flatmap-stream@0\.1\.1 \(dev\)  score 100\n/);
+    assert.match(stdout, /\n  ua-parser-js@0\.7\.29  score 100\n[^]*Upgrade to 0\.7\.30, or drop the package that depends on it/);
     assert.doesNotMatch(stdout + stderr, /\u001b/, 'no color unless asked');
   });
 
@@ -118,7 +114,7 @@ describe('deepwatch scan', () => {
     assert.equal(code, 0);
     assert.match(
       stdout,
-      /^1 package\(s\) checked, 0 with advisories, 0 with hijack signals, 0 at --fail-on suspect: PASS/,
+      /✔ Lockfile    1 package, no sign of tampering\n  ✔ Advisories  none known for these versions\n  ✔ Registry    nothing unusual about these releases\n\n✔ PASS  nothing blocks this install \(1 package\)\n/,
     );
     assert.ok(calls.every((c) => c.url !== KEV && !c.url.startsWith(EPSS)));
   });
@@ -148,12 +144,12 @@ describe('deepwatch scan', () => {
     it('fails the default policy on a fresh release with a new install script', async () => {
       const { code, stdout } = await run(['scan', CLEAN], network(hijacked));
       assert.equal(code, 1);
-      assert.match(stdout, /HIJACK\?  left-pad@1\.3\.0\n[^]*Hold it back: pin 1\.2\.0 [^]*npm diff --diff=left-pad@1\.2\.0 --diff=left-pad@1\.3\.0/);
+      assert.match(stdout, /✖ HIJACK\?  1 package: [^\n]*\n\n  left-pad@1\.3\.0  score 60\n[^]*Hold it back: pin 1\.2\.0 [^]*\n +npm diff --diff=left-pad@1\.2\.0 --diff=left-pad@1\.3\.0/);
       assert.match(
         stdout,
-        /!\s+60\s+left-pad@1\.3\.0\s+-\s+0\s+published 3 h ago \+20; new install script: postinstall "node x\.js" \+40\n/,
+        /\n    why    published 3 h ago \+20\n +new install script: postinstall "node x\.js" \+40\n/,
       );
-      assert.match(stdout, /0 with advisories, 1 with hijack signals, 1 at --fail-on suspect: FAIL/);
+      assert.match(stdout, /\n  ✖ Registry    1 package with something unusual: 1 likely taken over\n/);
     });
 
     it('reports but does not fail it under --fail-on kev', async () => {
@@ -166,7 +162,7 @@ describe('deepwatch scan', () => {
       const removed = (c: Call): Reply | undefined => (c.method === 'HEAD' ? { status: 404 } : undefined);
       const { code, stdout } = await run(['scan', CLEAN], network(removed));
       assert.equal(code, 1);
-      assert.match(stdout, /!\s+60\s+left-pad@1\.3\.0\s+-\s+0\s+version removed from the npm registry \+60/);
+      assert.match(stdout, /✖ MALWARE [^]*\n  left-pad@1\.3\.0  score 60\n[^]*why    version removed from the npm registry\n/);
     });
 
     it('exits 2 when the registry is down', async () => {
@@ -204,9 +200,9 @@ describe('deepwatch scan', () => {
       assert.equal(code, 1);
       assert.match(
         stdout,
-        /!\s+60\s+left-pad@1\.3\.0\s+-\s+0\s+lockfile URL is for another package or version: registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \+60\n/,
+        /\n  left-pad@1\.3\.0  score 60\n    where  package-lock\.json:1, a direct dependency\n    why    lockfile URL is for another package or version:\n +registry\.npmjs\.org\/@evil\/left-pad\/-\/left-pad-1\.3\.0\.tgz \+60\n/,
       );
-      assert.match(stdout, /0 with hijack signals, 1 with lockfile problems, 1 at --fail-on suspect: FAIL/);
+      assert.match(stdout, /\n  ✖ Lockfile    1 package with a wrong or unverifiable source\n/);
       assert.ok(calls.every((c) => !c.url.includes('@evil')), 'the tampered URL is not requested');
     });
 
@@ -228,7 +224,7 @@ describe('deepwatch scan', () => {
         c.method === 'HEAD' && c.url.startsWith('https://npm.internal.example/') ? OLD_UPLOAD : undefined;
       const after = await run(['scan', lock, '--registry', 'https://npm.internal.example'], network(internal));
       assert.equal(after.code, 0);
-      assert.match(after.stdout, /0 at --fail-on suspect: PASS/);
+      assert.match(after.stdout, /✔ PASS  nothing blocks this install/);
     });
 
     describe('in GitHub Actions', () => {

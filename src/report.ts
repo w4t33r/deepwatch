@@ -1,93 +1,9 @@
-import { ACTION_LABELS, actionKind, planActions, type Action, type ActionKind } from './actions.ts';
-import { paint, type Paint } from './color.ts';
+import { paint } from './color.ts';
 import type { Finding, Reason } from './score.ts';
 import type { Report } from './scan.ts';
 import { clean } from './text.ts';
 
-/**
- * Terminal table, one row per flagged package, highest score first. Rows that meet
- * --fail-on start with "!". WHY lists hijack signals first, then the reasons of the top
- * advisory, separated by " | ". Names, versions and reasons come from the lockfile, the
- * registry and advisories, so every cell is made safe to print.
- *
- *     SCORE  PACKAGE               FIX      ADV  WHY
- *   !   100  flatmap-stream@0.1.1  remove     3  malware (MAL-2025-20690)
- *   !    60  some-lib@2.0.1        -          0  published 3 h ago +20; new install script: ...
- *        21  lodash@4.17.20        4.17.21    4  EPSS 0.21 (top 2.4%) +6; HIGH +15
- *
- * Below the table, when something fails, what to do about each failing package (the
- * last thing on screen after a run), then the summary line. With `color`, failing rows,
- * the action block and the verdict are colored.
- */
-export function renderTable(report: Report, color = false): string {
-  const c = paint(color);
-  const lines: string[] = [];
-  if (report.findings.length > 0) {
-    const rows = report.findings.map((f) =>
-      [
-        f.failing ? '!' : ' ',
-        String(f.score),
-        `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`,
-        f.fix ?? (f.malicious ? 'remove' : '-'),
-        String(f.advisories.length),
-        [formatReasons(f.signals), formatReasons(f.reasons), ...allowedText(f)].filter(Boolean).join(' | '),
-      ].map((cell) => clean(cell) || ' '),
-    );
-    const head = [' ', 'SCORE', 'PACKAGE', 'FIX', 'ADV', 'WHY'];
-    const width = (col: number) => Math.max(...[head, ...rows].map((r) => (r[col] ?? '').length));
-    const right = new Set([1, 4]);
-    // Pad first, then color: escape codes have no width on screen.
-    const fmt = (r: string[], color?: (text: string) => string) =>
-      r
-        .map((cell, i) => {
-          const padded = i === r.length - 1 ? cell : right.has(i) ? cell.padStart(width(i)) : cell.padEnd(width(i));
-          return color && i <= 1 ? color(padded) : padded;
-        })
-        .join('  ');
-    lines.push(
-      fmt(head),
-      ...report.findings.map((f, i) => fmt(rows[i] as string[], f.failing ? tint(actionKind(f), c) : undefined)),
-      '',
-    );
-  }
-  const actions = planActions(report);
-  if (actions.length > 0) lines.push(...renderActions(actions, c), '');
-  lines.push(summaryLine(report, color));
-  return lines.join('\n') + '\n';
-}
-
-/**
- * The action block: per failing package, where it is, why it fails and what to do.
- *
- *   ACTION REQUIRED: 1 package(s)
- *
- *   MALWARE  flatmap-stream@0.1.1 (dev)
- *     at   node_modules/flatmap-stream
- *     why  GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious code in flatmap-stream, https://osv.dev/...
- *     do   Do not install it. Remove it: upgrade or drop the package that depends on it.
- */
-export function renderActions(actions: readonly Action[], c: Paint = paint(false)): string[] {
-  const lines = [c.bold(`ACTION REQUIRED: ${actions.length} package(s)`)];
-  const block = (label: string, items: readonly string[]) =>
-    items.map((item, i) => `${i === 0 ? `  ${label.padEnd(5)}` : ' '.repeat(7)}${item}`);
-  for (const a of actions) {
-    lines.push(
-      '',
-      `${tint(a.kind, c)(c.bold(ACTION_LABELS[a.kind]))}  ${a.pkg}`,
-      ...block('at', a.at === '-' ? [] : [a.at]),
-      ...block('via', a.via ? [a.via] : []),
-      ...block('why', a.why),
-      ...block('do', a.steps),
-    );
-  }
-  return lines;
-}
-
-/** Red for what is certain or exploited, yellow for what still needs a look. */
-function tint(kind: ActionKind, c: Paint): (text: string) => string {
-  return kind === 'hijack' || kind === 'advisory' ? c.yellow : c.red;
-}
-
+/** The verdict and the counts on one line: stderr with `--json -`, and the GitHub step summary. */
 export function summaryLine(report: Report, color = false): string {
   const c = paint(color);
   const s = report.summary;
@@ -161,7 +77,8 @@ export function allowedText(f: Finding): string[] {
   return [...groups].map(([key, ids]) => `${key}: ${[...ids].map((id) => clean(id, 60)).join(', ')}`);
 }
 
-function formatReasons(reasons: readonly Reason[]): string {
+/** `published 3 h ago +20; new install script: ... +40`. */
+export function formatReasons(reasons: readonly Reason[]): string {
   return reasons
     .map((r) => (r.points === 0 ? r.text : `${r.text} ${r.points > 0 ? '+' : ''}${r.points}`))
     .join('; ');

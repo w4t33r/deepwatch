@@ -42,49 +42,64 @@ deepwatch --version
 ```
 
 ```
-   SCORE  PACKAGE                     FIX     ADV  WHY
-!    100  flatmap-stream@0.1.1 (dev)  remove    3  version removed from the npm registry +60 | malware (GHSA-9x64-5r7x-2q53) +100
-!    100  ua-parser-js@0.7.29         0.7.30    1  version removed from the npm registry +60 | malware (GHSA-pjwm-rvh2-c87w) +100
-      21  lodash@4.17.20              4.18.0    4  EPSS 0.21 (top 2.4%) +6; HIGH +15
-      21  minimist@1.2.5              1.2.6     1  EPSS 0.05 (top 7.9%) +1; CRITICAL +20
+deepwatch 0.5.0  package-lock.json
 
-ACTION REQUIRED: 2 package(s)
+  ✔ Lockfile    6 packages, no sign of tampering
+  ✖ Advisories  4 packages with known problems: 2 with malware
+  ✖ Registry    2 packages with something unusual: 2 removed by npm
+  ! Not checked 1 package from git, files or URLs (see the warning)
 
-MALWARE  flatmap-stream@0.1.1 (dev)
-  at   node_modules/flatmap-stream
-  via  comes in through event-stream@3.3.6
-  why  GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious Package in flatmap-stream, https://osv.dev/vulnerability/GHSA-9x64-5r7x-2q53
-       version removed from the npm registry
-  do   Do not install it. Remove it: upgrade or drop event-stream@3.3.6, which pulls it in.
-       Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could read.
+Does not block  2 packages, highest score first
+   21  lodash@4.17.20  4 vulnerabilities, worst HIGH, likely to be exploited (EPSS top 2.4%), fixed
+                       in 4.18.0
+   21  minimist@1.2.5  CRITICAL vulnerability, likely to be exploited (EPSS top 7.9%), fixed in 1.2.6
 
-MALWARE  ua-parser-js@0.7.29
-  ...
+✖ MALWARE  2 packages: known malicious code, or a version npm removed
 
-5 package(s) checked, 1 not checked, 4 with advisories, 2 with hijack signals, 2 at --fail-on suspect: FAIL
+  flatmap-stream@0.1.1 (dev)  score 100
+    where  package-lock.json:16, comes in through event-stream@3.3.6
+    why    GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious Package in flatmap-stream,
+           https://osv.dev/vulnerability/GHSA-9x64-5r7x-2q53
+           version removed from the npm registry
+    do     Do not install it. Remove it: upgrade or drop event-stream@3.3.6, which pulls it in.
+
+  ua-parser-js@0.7.29  score 100
+    ...
+
+  For all 2
+    Any machine or CI runner that installed it is compromised: rotate the tokens and keys it could
+    read.
+
+✖ FAIL  2 of 6 packages block this install; 1 not checked
+        --fail-on suspect blocks malware, exploited vulnerabilities and likely takeovers (50+)
 ```
 
-Rows marked `!` meet `--fail-on`. `WHY` lists lockfile problems and registry hijack
-signals first, then the reasons of the top advisory, separated by `|`. `FIX` is one
-version that closes every advisory of the package; `remove` means malware with no clean
-version. Packages from git, local files or plain URLs are not checked for advisories (an
-advisory for a registry name does not apply to them) and are listed in a warning; a plain
-URL that the project did not ask for is a [lockfile problem](#lockfile-checks).
+It reads from top to bottom, and the end is what stays on screen: what was checked, what
+does not block, what does (the most serious kind last), and the verdict.
 
-Below the table, `ACTION REQUIRED` says what to do about each package that meets
-`--fail-on`, most serious first: `MALWARE` (an advisory, or a version npm removed),
-`LOCKFILE` (an entry that fetches something else; with the `git log` command that finds
-the change), `HIJACK?` (a likely takeover; pin the previous version and `npm diff`
-against it), `EXPLOITED` (in CISA KEV) and `VULNERABLE`. Commands quote what came from
-the lockfile, so they are safe to paste. `via` names the direct dependencies of the
-project that a package comes in through (or says it is one), from the lockfile's
-dependency graph, so the advice says which of your own dependencies to upgrade, or to
-override the package in. The JSON report has them as `introducedBy` (at most 5, with
+`Does not block` has one row per package: the score, and what is known about it. `fixed in`
+is one version that closes every advisory of the package. Without `--verbose` it stops
+after 15 rows and says how many are left; accepted risk is always shown. `--verbose` also
+lists the points behind every score, as the JSON and CSV reports do. Packages from git,
+local files or plain URLs are not checked for advisories (an advisory for a registry name
+does not apply to them) and are listed in a warning; a plain URL that the project did not
+ask for is a [lockfile problem](#lockfile-checks).
+
+Packages that meet `--fail-on` are grouped by kind: `MALWARE` (an advisory, or a version npm
+removed), `LOCKFILE` (an entry that fetches something else; with the `git log` command that
+finds the change), `HIJACK?` (a likely takeover; pin the previous version and `npm diff`
+against it), `EXPLOITED` (in CISA KEV) and `VULNERABLE`. Advice that holds for the whole
+group is given once below it. Commands are on a line of their own and quote what came from
+the lockfile, so they are safe to paste. `where` is the line in the lockfile, and the direct
+dependencies of the project that a package comes in through (or that it is one), from the
+lockfile's dependency graph, so the advice says which of your own dependencies to upgrade,
+or to override the package in. The JSON report has them as `introducedBy` (at most 5, with
 `introducedByCount`), the CSV as `introduced_by`. For a failing package the JSON also has
-`introducedPath`, the shortest chain from a direct dependency down to it. Yarn 1 records no roots of its own:
-there they come from the `package.json` next to the lockfile.
+`introducedPath`, the shortest chain from a direct dependency down to it. Yarn 1 records no
+roots of its own: there they come from the `package.json` next to the lockfile.
 
-In a terminal, failing rows, the action block and the verdict are colored. `NO_COLOR`
+In a terminal, the output is colored and fits the
+window (at most 100 columns). For a script, use `--json`: this text may change. `NO_COLOR`
 turns colors off; `FORCE_COLOR=1` turns them on where there is no terminal, as in CI
 logs (`FORCE_COLOR=0` turns them off).
 
@@ -115,6 +130,7 @@ with exit code `2` rather than risk a package going unread.
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
 | `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
 | `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](#accepted-risk)) |
+| `--verbose` | list every finding, with the points behind its score |
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--sarif <file>` | findings for GitHub code scanning (see [Code scanning](#code-scanning)) |
@@ -129,7 +145,7 @@ input, a service down, bad arguments): no verdict, never a silent pass.
 ## Score
 
 Each advisory gets 0-100 points; a package takes its highest advisory. Every point
-is listed in the `WHY` column and in the JSON report.
+is listed by `--verbose` and in the JSON report.
 
 | Signal | Points |
 | --- | --- |
@@ -267,7 +283,7 @@ or signal codes from the JSON report, so anything new about the same version sti
 puts there.
 
 What is allowed stays in the report, with its score, reason and date; only the verdict and
-`ACTION REQUIRED` leave it out. An entry that has expired or matches nothing is a warning,
+the advice leave it out. An entry that has expired or matches nothing is a warning,
 and a mistake in the file stops the scan with exit code `2`. Malware and versions that npm
 removed cannot be allowed.
 

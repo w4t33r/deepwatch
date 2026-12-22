@@ -20,6 +20,10 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Changed
 
+- The output of `scan` is easier to follow: what was checked, what does not block, what does
+  (grouped by kind, with shared advice given once and commands on their own line), and the
+  verdict in one sentence with the rule it follows. It fits the terminal. `--verbose` lists every finding and the points behind each
+  score. JSON, CSV and exit codes are unchanged.
 - Code hidden from a reader counts as obfuscated (`obfuscated-code`, +30): code that
   follows 150 or more spaces on its line (after nothing but indentation, only a long line), as in the @react-native-aria takeover of June
   2025, and data in runs of invisible Unicode characters, as in @aifabrix/miso-client

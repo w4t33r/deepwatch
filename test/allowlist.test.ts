@@ -4,7 +4,8 @@ import { describe, it } from 'node:test';
 import { planActions } from '../src/actions.ts';
 import { applyAllowlist, parseAllowlist, type AllowEntry } from '../src/allowlist.ts';
 import { InputError } from '../src/errors.ts';
-import { renderCsv, renderTable } from '../src/report.ts';
+import { renderCsv, summaryLine } from '../src/report.ts';
+import { renderReport } from '../src/terminal.ts';
 import type { Report } from '../src/scan.ts';
 import type { Finding, ScoredAdvisory } from '../src/score.ts';
 import type { Signal } from '../src/types.ts';
@@ -99,7 +100,10 @@ describe('applyAllowlist', () => {
       assert.equal(f.failing, false);
       assert.equal(f.score, 65);
       assert.deepEqual(f.allowed, [{ id: 'GHSA-1', reason: 'not reachable', expires: '2027-01-31' }]);
-      assert.match(renderTable(report(f)), /^ +65 .*allowed until 2027-01-31 \(not reachable\): GHSA-1\n[^]*, 1 allowed, 0 at --fail-on suspect: PASS\n$/m);
+      const text = renderReport(report(f));
+      assert.match(text, /\n   65  .*\n +allowed until 2027-01-31 \(not reachable\): GHSA-1\n/);
+      assert.match(text, /✔ PASS  nothing blocks this install \(.*\); 1 accepted by the allowlist\n/);
+      assert.match(summaryLine(report(f)), /, 1 allowed, 0 at --fail-on suspect: PASS$/);
       assert.match(renderCsv(report(f)), /allowed until 2027-01-31 \(not reachable\): GHSA-1/);
     }
   });

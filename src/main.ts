@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 
+import { loadAllowlist } from './allowlist.ts';
 import { defaultCacheDir, OLD_CACHE_DIR } from './cache-dir.ts';
 import { InputError, ServiceError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
@@ -10,9 +11,11 @@ import { findLockfile } from './lockfile/index.ts';
 import { paint } from './color.ts';
 import { annotations, stepSummary } from './github.ts';
 import { inspect, inspectSummary, renderInspection } from './inspect.ts';
-import { renderCsv, renderTable, summaryLine } from './report.ts';
+import { renderCsv, summaryLine } from './report.ts';
+import { toSarif } from './sarif.ts';
 import { scan, type Report } from './scan.ts';
 import { parseFailOn } from './score.ts';
+import { renderReport, type Style } from './terminal.ts';
 import { clean } from './text.ts';
 import type { Env } from './types.ts';
 import { VERSION } from './version.ts';
@@ -25,6 +28,10 @@ export interface Io {
   stderr: (text: string) => void;
   /** Whether each stream gets ANSI colors (see useColor). Default: neither. */
   color?: { stdout: boolean; stderr: boolean };
+  /** Columns of the terminal stdout is; undefined when it is not one. */
+  width?: number;
+  /** Shows what is going on until the next call; undefined clears it. Only on a terminal. */
+  progress?: (text: string | undefined) => void;
 }
 
 /** Overrides for tests: network stand-ins and fixed time. */
@@ -41,7 +48,7 @@ export const USAGE = `Usage:
   deepwatch scan [lockfile] [options]   check a lockfile (default: the one in the current folder)
   deepwatch inspect <name@version> [options]
                                         look into one package: its registry history,
-                                        advisories and score
+                                        advisories and hijack score
   deepwatch update [--cache-dir <dir>]  download KEV and EPSS into the cache
   deepwatch --version                   print the version
 
@@ -50,13 +57,19 @@ Options for scan:
                          malware   malware only
                          kev       malware or a KEV vulnerability
                          suspect   kev, or hijack signals worth 50+ points (default)
-                         1-100     any score at or above this number
+                         cvss:7    suspect, or a vulnerability with CVSS 7 or more
+                         epss:0.1  suspect, or one with an EPSS probability of 10%
+                                   or more
                          none      never
   --cooldown <hours>   a release younger than this counts as fresh. Default: 72
   --registry <url>     a registry lockfile URLs may point to, besides npmjs and
                        the .npmrc next to the lockfile (repeatable)
+  --allowlist <file>   accepted risk: findings listed there with a reason and a last
+                       day do not fail the scan (malware always does)
+  --verbose            list every finding, with its advisories and signals
   --json <file>        write the full report as JSON; "-" prints it to stdout
   --csv <file>         write one row per flagged package as CSV
+  --sarif <file>       write the findings as SARIF, for GitHub code scanning
   --offline            take KEV and EPSS from the cache only (OSV and the
                        registry are still queried)
   --no-content         do not download the tarballs of suspicious versions to
@@ -67,8 +80,8 @@ Options for scan:
                        (they are on there; --github turns them on elsewhere)
   --osv-url <url>      OSV API base URL. Default: https://api.osv.dev
 
-Options for inspect: --fail-on, --cooldown, --json, --offline, --no-content,
---cache-dir and --osv-url as for scan, and:
+Options for inspect: --fail-on, --cooldown, --allowlist, --json, --offline,
+--no-content, --cache-dir and --osv-url as for scan, and:
   --lockfile <file>    also show the package's entries in this lockfile, checked
                        for tampering
   --registry <url>     the registry to ask. Default: https://registry.npmjs.org
@@ -121,22 +134,27 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     allowNegative: true,
     options: {
       github: { type: 'boolean' },
+      verbose: { type: 'boolean', default: false },
       'fail-on': { type: 'string', default: 'suspect' },
       cooldown: { type: 'string', default: '72' },
       registry: { type: 'string', multiple: true },
       json: { type: 'string' },
       csv: { type: 'string' },
+      sarif: { type: 'string' },
       offline: { type: 'boolean', default: false },
       content: { type: 'boolean', default: true },
       'cache-dir': { type: 'string' },
       'osv-url': { type: 'string' },
+      allowlist: { type: 'string' },
     },
   });
   if (positionals.length > 1) throw new InputError('scan takes one lockfile');
   const cooldownHours = parseCooldown(values.cooldown);
 
+  const { progress } = io;
   const report = await scan({
     lockfile: positionals[0] ?? (await findLockfile(process.cwd())),
+    ...(progress && { onProgress: progress }),
     failOn: parseFailOn(values['fail-on']),
     cooldownHours,
     registries: values.registry ?? [],
@@ -145,11 +163,12 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     offline: values.offline,
     content: values.content,
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
+    ...(values.allowlist !== undefined && { allowlist: await loadAllowlist(values.allowlist) }),
     ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
     ...(deps.now && { now: deps.now }),
-  });
+  }).finally(() => progress?.(undefined));
 
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of report.warnings) io.stderr(`${warn} ${clean(w)}\n`);
@@ -158,11 +177,16 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     io.stdout(json);
     io.stderr(`${summaryLine(report, io.color?.stderr ?? false)}\n`);
   } else {
-    io.stdout(renderTable(report, io.color?.stdout ?? false));
+    io.stdout(renderReport(report, { ...styleOf(io), verbose: values.verbose }));
     if (values.json) await writeOutput(values.json, json);
   }
   if (values.csv) await writeOutput(values.csv, renderCsv(report));
   const env = deps.env ?? process.env;
+  if (values.sarif) {
+    const { sarif, leftOut } = toSarif(report, env['GITHUB_WORKSPACE'] ?? process.cwd(), process.cwd());
+    await writeOutput(values.sarif, `${JSON.stringify(sarif, null, 2)}\n`);
+    if (leftOut > 0) io.stderr(`${warn} ${leftOut} finding(s) did not fit in the SARIF file: see the JSON report\n`);
+  }
   if (values.github ?? env['GITHUB_ACTIONS'] === 'true') await reportToGithub(report, io, env);
   return report.failed ? EXIT.fail : EXIT.pass;
 }
@@ -200,11 +224,13 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
       content: { type: 'boolean', default: true },
       'cache-dir': { type: 'string' },
       'osv-url': { type: 'string' },
+      allowlist: { type: 'string' },
     },
   });
   if (positionals.length !== 1) {
     throw new InputError('inspect takes one package as name@version, e.g. lodash@4.17.21');
   }
+  io.progress?.(`Looking up ${positionals[0] as string}`);
   const result = await inspect({
     spec: positionals[0] as string,
     failOn: parseFailOn(values['fail-on']),
@@ -216,11 +242,12 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     ...(values.registry && { registry: values.registry }),
     ...(values.lockfile && { lockfile: values.lockfile }),
     ...(values['osv-url'] && { osvUrl: values['osv-url'] }),
+    ...(values.allowlist !== undefined && { allowlist: await loadAllowlist(values.allowlist) }),
     ...(deps.kevUrls && { kevUrls: deps.kevUrls }),
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
     ...(deps.now && { now: deps.now }),
-  });
+  }).finally(() => io.progress?.(undefined));
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of result.warnings) io.stderr(`${warn} ${clean(w)}\n`);
   const json = `${JSON.stringify(result, null, 2)}\n`;
@@ -228,7 +255,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     io.stdout(json);
     io.stderr(`${inspectSummary(result, io.color?.stderr ?? false)}\n`);
   } else {
-    io.stdout(renderInspection(result, io.color?.stdout ?? false));
+    io.stdout(renderInspection(result, styleOf(io)));
     if (values.json) await writeOutput(values.json, json);
   }
   return result.failed ? EXIT.fail : EXIT.pass;
@@ -246,6 +273,10 @@ function cacheDirOf(option: string | undefined, io: Io, deps: Deps): string {
     );
   }
   return dir;
+}
+
+function styleOf(io: Io): Style {
+  return { color: io.color?.stdout ?? false, ...(io.width !== undefined && { width: io.width }) };
 }
 
 function parseCooldown(value: string): number {

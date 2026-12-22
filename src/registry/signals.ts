@@ -1,7 +1,8 @@
+import { binSignal } from '../lockfile/bin.ts';
 import { isBreakingBump } from '../semver.ts';
 import { clean } from '../text.ts';
 import type { Signal } from '../types.ts';
-import type { RegistryFacts } from './registry.ts';
+import type { ProvenanceSource, RegistryFacts } from './registry.ts';
 
 export const SIGNAL_POINTS = {
   removed: 60,
@@ -9,6 +10,9 @@ export const SIGNAL_POINTS = {
   riskyInstallScript: 30,
   provenanceDropped: 30,
   provenanceSourceChanged: 30,
+  trustedPublisherDropped: 30,
+  remoteDependency: 40,
+  newPackage: 15,
   newPublisher: 25,
   newDependency: 25,
   sizeJump: 25,
@@ -19,6 +23,8 @@ export const SIGNAL_POINTS = {
 
 /** A release after this many days without one counts as a revival. */
 const DORMANT_DAYS = 365;
+/** A package whose first version is younger than this is new. */
+const NEW_PACKAGE_DAYS = 30;
 /** Other release versions within 24 hours that make a burst. */
 const BURST_MIN = 2;
 
@@ -74,6 +80,13 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
       text: `no provenance (${previous.version} had it)`,
       points: SIGNAL_POINTS.provenanceDropped,
     });
+  } else if (previous && facts.leftTrustedPublisher) {
+    // Not both: without CI there is no provenance either.
+    signals.push({
+      code: 'trusted-publisher-dropped',
+      text: `published with a personal token (CI published ${previous.version})`,
+      points: SIGNAL_POINTS.trustedPublisherDropped,
+    });
   }
 
   const builtFrom = current.provenanceSource;
@@ -89,6 +102,15 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
       text: `built from ${source(builtFrom)}; ${previous.version} came from ${source(before)}`,
       points: SIGNAL_POINTS.provenanceSourceChanged,
     });
+  } else if (previous && builtFrom && before) {
+    const odd = oddBuild(builtFrom, current.version, before, previous.version);
+    if (odd !== undefined) {
+      signals.push({
+        code: 'provenance-source-changed',
+        text: `built ${odd} of ${source(builtFrom)}; ${previous.version} was not`,
+        points: SIGNAL_POINTS.provenanceSourceChanged,
+      });
+    }
   }
 
   if (facts.newPublisher) {
@@ -99,23 +121,36 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     });
   }
 
+  // The registry never sees such code, and npm runs its `prepare` script (@tanstack, May 2026).
+  const remote = previous
+    ? (current.remoteDependencies ?? []).filter((d) => !previous.remoteDependencies?.includes(d))
+    : [];
+  if (previous && remote.length > 0) {
+    signals.push({
+      code: 'remote-dependency',
+      text: `new dependency from git or a URL since ${previous.version}: ${named(remote)}`,
+      points: SIGNAL_POINTS.remoteDependency,
+    });
+  }
+
   // A takeover adds a dependency to a patch or minor release (event-stream 3.3.6 added
   // flatmap-stream); a breaking release adding one is ordinary.
   // The version right before counts too: 2.0.1 may add one a day after 2.0.0, when the
   // comparison is with 1.9.0.
   for (const before of [previous, facts.skipped]) {
     if (!before || isBreakingBump(before.version, current.version) !== false) continue;
-    const added = (current.dependencies ?? []).filter((d) => !before.dependencies?.includes(d));
+    const added = (current.dependencies ?? []).filter((d) => !before.dependencies?.includes(d) && !remote.includes(d));
     if (added.length === 0) continue;
-    const more = added.length - NAMES_SHOWN;
-    const names = added.slice(0, NAMES_SHOWN).map((d) => clean(d, 40)).join(', ');
     signals.push({
       code: 'new-dependency',
-      text: `new dependency since ${before.version}: ${names}${more > 0 ? ` and ${more} more` : ''}`,
+      text: `new dependency since ${before.version}: ${named(added)}`,
       points: SIGNAL_POINTS.newDependency,
     });
     break;
   }
+
+  const bin = binSignal(current.shadows ?? []);
+  if (bin) signals.push(bin);
 
   const sizeBefore = previous?.unpackedSize;
   const size = current.unpackedSize;
@@ -140,7 +175,18 @@ function laterSignals(facts: RegistryFacts): Signal[] {
     });
   }
 
-  if (facts.burst !== undefined && facts.burst >= BURST_MIN) {
+  // Attackers register the package they are about to add as a dependency, sometimes with a
+  // clean first version (easy-day-js, June 2026). A new package also publishes often.
+  if (facts.packageDays !== undefined && facts.packageDays < NEW_PACKAGE_DAYS) {
+    signals.push({
+      code: 'new-package',
+      text:
+        facts.packageDays === 0
+          ? 'the package itself is new: first published the same day'
+          : `the package itself is new: first published ${facts.packageDays} day${facts.packageDays === 1 ? '' : 's'} earlier`,
+      points: SIGNAL_POINTS.newPackage,
+    });
+  } else if (facts.burst !== undefined && facts.burst >= BURST_MIN) {
     signals.push({
       code: 'publish-burst',
       text: `${facts.burst} other versions published within 24 h`,
@@ -168,9 +214,39 @@ export function signalScore(signals: readonly Signal[]): number {
   return Math.min(100, signals.reduce((sum, s) => sum + s.points, 0));
 }
 
+function named(names: readonly string[]): string {
+  const more = names.length - NAMES_SHOWN;
+  return `${names.slice(0, NAMES_SHOWN).map((d) => clean(d, 40)).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
 /** Script text comes from whoever published the package: make it safe to print, and short. */
 export function preview(text: string): string {
   return clean(text, SCRIPT_PREVIEW);
+}
+
+/** Events that somebody without write access to the repository can cause. */
+const OUTSIDER_EVENTS = /^(?:pull_request_target|issue_comment|issues|discussion|discussion_comment|fork|watch)$/;
+const RELEASE_BRANCH =
+  /^(?:main|master|trunk|develop|dev|default|next|latest|stable|canary|beta|alpha|rc|v?\d+(?:\.(?:\d+|x))*)$|release|maint|hotfix|backport|changeset|publish|deploy/i;
+
+/**
+ * What is unusual about where a build ran, when the previous one was ordinary: started by
+ * an event that outsiders can cause, or from a branch that is no release branch, as in
+ * takeovers that push a short-lived branch and get valid provenance for it. Maintenance
+ * branches are common (`7.x`, `sdk-58`): a name with the version's major number is one.
+ */
+function oddBuild(now: ProvenanceSource, version: string, before: ProvenanceSource, previous: string): string | undefined {
+  const outsider = (s: ProvenanceSource) => s.event !== undefined && OUTSIDER_EVENTS.test(s.event);
+  if (outsider(now) && !outsider(before)) return `on ${clean(now.event as string, 40)}, which outsiders can trigger,`;
+  if (now.ref === undefined || before.ref === undefined || now.ref === before.ref) return undefined;
+  const odd = (ref: string, v: string) => {
+    if (!ref.startsWith('refs/heads/')) return false;
+    const branch = ref.slice('refs/heads/'.length);
+    return !RELEASE_BRANCH.test(branch) && !branch.split(/\D+/).includes(v.split('.')[0] as string);
+  };
+  return odd(now.ref, version) && !odd(before.ref, previous)
+    ? `from branch ${clean(now.ref.slice('refs/heads/'.length), 60)}`
+    : undefined;
 }
 
 function source(s: { repository: string; workflow: string }): string {

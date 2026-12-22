@@ -1,6 +1,7 @@
 import { isUrlSignal } from './lockfile/tamper.ts';
+import { ratingText } from './report.ts';
 import type { Report } from './scan.ts';
-import { SUSPECT_THRESHOLD, type Finding, type ScoredAdvisory } from './score.ts';
+import { meetsLimit, remaining, SUSPECT_THRESHOLD, type Finding, type RatedAdvisory } from './score.ts';
 import { clean } from './text.ts';
 import type { Signal } from './types.ts';
 
@@ -13,6 +14,15 @@ export const ACTION_LABELS: Record<ActionKind, string> = {
   hijack: 'HIJACK?',
   kev: 'EXPLOITED',
   advisory: 'VULNERABLE',
+};
+
+/** What each kind means, for a reader who has not seen the README. */
+export const ACTION_MEANING: Record<ActionKind, string> = {
+  malware: 'known malicious code, or a version npm removed',
+  tampered: 'the lockfile fetches something the project did not ask for',
+  hijack: 'looks like a takeover, no advisory confirms it yet',
+  kev: 'a vulnerability attackers already use',
+  advisory: 'known vulnerabilities',
 };
 
 /** What to do about one failing package. Every string is safe to print. */
@@ -28,37 +38,45 @@ export interface Action {
   why: string[];
   /** What to do, in order. Commands quote what came from outside. */
   steps: string[];
+  /** The commands some steps end with, to show them on a line of their own. */
+  commands: string[];
+  /** What it is about, without the parts the allowlist accepts. */
+  finding: Finding;
 }
 
 const ORDER: readonly ActionKind[] = ['malware', 'tampered', 'hijack', 'kev', 'advisory'];
 const SUMMARY_MAX = 80;
+/** Advisories described for one vulnerable package; the rest are counted. */
+const SHOWN_MAX = 3;
 
-/** One action per failing finding, most serious kind first, then by score as in the report. */
+/** One action per failing finding, most serious kind first, then as in the report. */
 export function planActions(report: Report): Action[] {
   return report.findings
     .filter((f) => f.failing)
-    .map((f) => actionFor(f, report.lockfile))
+    .map((f) => actionFor(f, report))
     .sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
 }
 
 /**
  * Why a finding fails, in the order that decides what to do first: malware (an advisory, or
  * npm removed the version), a lockfile URL that is not what it should be, a likely takeover,
- * a KEV vulnerability. Otherwise whichever of the signals or the advisories gives its score.
+ * a KEV vulnerability, signals that only add up together, and then a vulnerability.
  */
-export function actionKind(f: Finding): ActionKind {
+export function actionKind(finding: Finding): ActionKind {
+  const f = remaining(finding);
   if (f.malicious || f.signals.some((s) => s.code === 'removed')) return 'malware';
   if (f.signals.some(isUrlSignal)) return 'tampered';
   const lockfile = points(f.signals.filter(isLockfileSignal));
   const registry = points(f.signals.filter((s) => !isLockfileSignal(s)));
   if (registry >= SUSPECT_THRESHOLD) return 'hijack';
   if (f.kev) return 'kev';
-  if (f.hijackScore > (f.advisories[0]?.score ?? 0)) return lockfile >= registry ? 'tampered' : 'hijack';
+  if (f.hijackScore >= SUSPECT_THRESHOLD || f.advisories.length === 0) return lockfile >= registry ? 'tampered' : 'hijack';
   return 'advisory';
 }
 
-/** What to do about one finding (as if it failed), for a report on `lockfile`. */
-export function actionFor(f: Finding, lockfile: string): Action {
+/** What to do about one finding (as if it failed) of a report: allowed parts left out. */
+export function actionFor(finding: Finding, { lockfile, failOn }: Pick<Report, 'lockfile' | 'failOn'>): Action {
+  const f = remaining(finding);
   const kind = actionKind(f);
   const id = `${f.name}@${f.version}`;
   const parents = transitiveParents(f);
@@ -68,6 +86,8 @@ export function actionFor(f: Finding, lockfile: string): Action {
     pkg: clean(`${id}${f.dev ? ' (dev)' : ''}`, 80),
     at: clean(f.paths[0] ?? '-', 120),
     ...(via !== undefined && { via }),
+    commands: [] as string[],
+    finding: f,
   };
   /** For a transitive package: how to get the fix in through what pulls it in. */
   const forceFix = (fix: string, note = '') =>
@@ -94,29 +114,32 @@ export function actionFor(f: Finding, lockfile: string): Action {
       const signals = f.signals.filter(isLockfileSignal);
       const url = signals.find((s) => s.url !== undefined)?.url;
       const search = url !== undefined && SAFE_URL.test(url) ? `-S ${shellQuote(url)} ` : '';
+      const log = `git log -p ${search}-- ${shellQuote(lockfile)}`;
       return {
         ...base,
+        commands: [log],
         why: signals.map((s) => clean(s.text)),
         steps: [
           'Do not install from this lockfile: the entry fetches something the project did not ask for.',
-          `Find the change: git log -p ${search}-- ${shellQuote(lockfile)}`,
+          `Find the change: ${log}`,
           'Then regenerate the lockfile from package.json and review the diff.',
         ],
       };
     }
     case 'hijack': {
       const prev = f.previous;
+      const diff = prev && `npm diff ${shellQuote(`--diff=${f.name}@${prev}`)} ${shellQuote(`--diff=${id}`)}`;
+      const look = `deepwatch inspect ${shellQuote(id)}`;
       return {
         ...base,
+        commands: [...(diff ? [diff] : []), look],
         why: registrySignals.map((s) => clean(s.text)),
         steps: [
           prev
             ? `Hold it back: pin ${clean(prev, 40)} (npm overrides, Yarn resolutions, pnpm.overrides) until it is checked.`
             : 'Hold it back to the version before it until it is checked.',
-          ...(prev
-            ? [`See what changed: npm diff ${shellQuote(`--diff=${f.name}@${prev}`)} ${shellQuote(`--diff=${id}`)}`]
-            : []),
-          `Look into it: deepwatch inspect ${shellQuote(id)}`,
+          ...(diff ? [`See what changed: ${diff}`] : []),
+          `Look into it: ${look}`,
           ...(registrySignals.some((s) => s.code === 'new-install-script')
             ? ['If it was installed, its install script ran: rotate the tokens and keys it could read.']
             : []),
@@ -136,12 +159,15 @@ export function actionFor(f: Finding, lockfile: string): Action {
         ],
       };
     case 'advisory': {
-      const [top, ...rest] = f.advisories;
+      // The ones that made it fail come first: with `epss:` they need not have the highest CVSS.
+      const met = f.advisories.filter((a) => meetsLimit(a, failOn));
+      const shown = (met.length > 0 ? met : f.advisories).slice(0, SHOWN_MAX);
+      const rest = f.advisories.length - shown.length;
       return {
         ...base,
         why: [
-          ...(top ? [describe(top)] : []),
-          ...(rest.length > 0 ? [`and ${rest.length} more advisory(ies)`] : []),
+          ...shown.map(describe),
+          ...(rest > 0 ? [`and ${rest} more ${rest === 1 ? 'advisory' : 'advisories'}`] : []),
           ...f.signals.map((s) => clean(s.text)),
         ],
         steps: [
@@ -154,13 +180,12 @@ export function actionFor(f: Finding, lockfile: string): Action {
   }
 }
 
-/** `GHSA-x (HIGH): summary, https://osv.dev/vulnerability/GHSA-x`. */
-function describe(a: ScoredAdvisory): string {
+/** `GHSA-x (CVSS 7.5 HIGH, EPSS 0.1%): summary, https://osv.dev/vulnerability/GHSA-x`. */
+function describe(a: RatedAdvisory): string {
   const id = clean(a.id, 60);
-  const kev = a.kev ? ` in CISA KEV since ${clean(a.kev.dateAdded, 20)}` : '';
-  const severity = a.severity ? ` (${a.severity})` : '';
+  const rating = a.malicious ? '' : ` (${ratingText(a)})`;
   const summary = a.summary ? `: ${clean(a.summary, SUMMARY_MAX)}` : '';
-  return `${id}${severity}${kev}${summary}, https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
+  return `${id}${rating}${summary}, https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
 }
 
 function isDirect(f: Finding): boolean {

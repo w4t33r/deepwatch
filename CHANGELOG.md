@@ -3,9 +3,70 @@
 All notable changes to deepwatch. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change
-the score, the report format or exit-code policies; a patch version does not.
+the hijack points, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
+
+### Added
+
+- `--sarif <file>`: the findings as SARIF 2.1.0 for GitHub code scanning, one alert per
+  advisory or signal of a package.
+- `--allowlist <file>` for `scan` and `inspect`: accepted risk, as exact versions with the
+  advisories or signals it is about, a reason and a last day. It stays in the report
+  (`allowed`), and does not fail the scan. Malware cannot be allowed.
+- The GitHub step summary draws how each failing package gets into the project: a Mermaid
+  diagram, which GitHub renders itself, with the shortest chain from a direct dependency.
+  The JSON report has the chain as `introducedPath`.
+- `binding.gyp` is read: npm builds a package that has one without any install script, and
+  the commands in the file run then, as in the Phantom Gyp worm of June 2026. The code they
+  start is checked like any install script, and a payload in the file itself is the new
+  signal `risky-build-file` (+40).
+- Install-time code that starts writing editor or AI agent settings which run commands, or
+  deletes its own file, counts for `install-capability-added` (+40).
+- `risky-install-script` (+30) also covers a hook that runs or installs a package that is
+  not in the lockfile (`npx`, `pnpm dlx`, `bunx`, `npm install <name>`).
+
+- `runtime-capability-added` (+30, two kinds or more +50): code that runs when the package is
+  loaded starts doing what malware does, such as running decoded code, reading tokens or
+  sending requests to a new domain. npm 12 does not run install scripts by default, and
+  several takeovers of 2026 work this way; @solana/web3.js 1.95.7 (2024) did too.
+- `trusted-publisher-dropped` (+30): CI published the previous version, and a personal token
+  this one.
+- `remote-dependency` (+40): a release adds a dependency from git or a URL, whose code the
+  registry never sees, as in the @tanstack takeover of May 2026.
+- `bin-shadows-command` (+60): a package installs a command named `node`, `npm`, `git` or the
+  like, which `npm run` then starts instead of the real one. No install script is needed.
+  Checked offline for npm, Bun and Yarn 2+ lockfiles, and through the registry for recent
+  versions in pnpm and Yarn 1 ones.
+- `new-package` (+15): the package first appeared less than 30 days before this version.
+  `publish-burst` does not count for such a package.
+- `disguised-file` (+30): a new `.js` file that is a program, binary data or a script written
+  as character codes.
+
+### Changed
+
+- **Breaking:** vulnerabilities are rated by CVSS, EPSS and CISA KEV, side by side, instead of
+  a 0-100 score of our own that summed them. `--fail-on <1-100>` is gone (exit code `2`, so
+  that no pipeline passes by mistake): use `--fail-on cvss:7` or `--fail-on epss:0.1`, which
+  also fail on what `suspect` does. The other policies decide as before.
+- **Breaking:** the JSON report has `cvss` and `epss` for a finding, and `cvss` (score, version,
+  vector) for an advisory, in place of `score` and `reasons`. The CSV has `max_cvss`, and no
+  `score` and `reasons`. `hijackScore` and the signals keep their points.
+- A dev-only package no longer counts half: it is marked, and its ratings are shown as they are.
+- SARIF `security-severity` of an advisory is its CVSS score; one in CISA KEV is tagged `cisa-kev`.
+- The output of `scan` is easier to follow: what was checked, what does not block, what does
+  (grouped by kind, with shared advice given once and commands on their own line), and the
+  verdict in one sentence with the rule it follows. It fits the terminal, and a line on
+  stderr shows progress there. `--verbose` lists every finding with its advisories and signals.
+- Code hidden from a reader counts as obfuscated (`obfuscated-code`, +30): code that
+  follows 150 or more spaces on its line (after nothing but indentation, only a long line), as in the @react-native-aria takeover of June
+  2025, and data in runs of invisible Unicode characters, as in @aifabrix/miso-client
+  4.7.2. Both passed at 20 to 40 points.
+- Install scripts in Python, Ruby, Perl, PHP, Deno and tsx are searched as text, and named
+  in a warning when they are not in the package. They were skipped without a word.
+- `provenance-source-changed` also fires for a build from an unusual branch, or one started by
+  an event that outsiders can trigger. Valid provenance does not prove a clean release.
+- The cache formats are version 5 (content) and 7 (registry): cached versions are read again.
 
 ### Fixed
 

@@ -387,8 +387,31 @@ describe('takeover facts', () => {
     assert.deepEqual(got?.current?.dependencies, ['a', 'helper']);
     assert.deepEqual(got?.previous?.dependencies, ['a']);
     assert.equal(got?.newPublisher, true);
-    assert.deepEqual(got?.current?.provenanceSource, { repository: 'github.com/evil/fork', workflow: '.github/workflows/release.yml' });
-    assert.deepEqual(got?.previous?.provenanceSource, { repository: 'github.com/acme/lib', workflow: '.github/workflows/release.yml' });
+    assert.deepEqual(got?.current?.provenanceSource, { repository: 'github.com/evil/fork', workflow: '.github/workflows/release.yml', ref: 'refs/tags/v1' });
+    assert.deepEqual(got?.previous?.provenanceSource, { repository: 'github.com/acme/lib', workflow: '.github/workflows/release.yml', ref: 'refs/tags/v1' });
+  });
+
+  it('notices a release that left trusted publishing, a remote dependency and the age of the package', async () => {
+    const ci = { name: 'GitHub Actions', trustedPublisher: { id: 'github' } };
+    const at = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+    const run = async (users: unknown[], time: Record<string, string>) => {
+      const { fetch } = lib((c) => {
+        if (c.url !== `${NPM}/lib`) return undefined;
+        if (!c.accept?.startsWith('application/vnd.npm')) {
+          return { body: { versions: { '1.0.0': { _npmUser: users[0] }, '1.0.1': { _npmUser: users[1] } }, time } };
+        }
+        const optionalDependencies = { '@x/setup': 'github:x/router#79ac49e', b: '^1.0.0', c: 'https://x.example/c.tgz' };
+        return { body: { versions: { '1.0.0': { version: '1.0.0', dist: {} }, '1.0.1': { version: '1.0.1', dist: {}, optionalDependencies } } } };
+      });
+      return (await checkRegistry([pkg('lib', '1.0.1')], await options(fetch))).facts.get('lib@1.0.1');
+    };
+    const got = await run([ci, { name: 'alice' }], { created: at(24 * 9), '1.0.0': at(24 * 9), '1.0.1': at(3) });
+    assert.equal(got?.leftTrustedPublisher, true);
+    assert.deepEqual(got?.current?.remoteDependencies, ['@x/setup', 'c']);
+    assert.equal(got?.packageDays, 8);
+    assert.equal((await run([ci, ci], { '1.0.0': at(99), '1.0.1': at(3) }))?.leftTrustedPublisher, undefined);
+    assert.equal((await run([{ name: 'alice' }, ci], { '1.0.0': at(99), '1.0.1': at(3) }))?.leftTrustedPublisher, undefined);
+    assert.equal((await run([ci, ci], { '1.0.1': at(3) }))?.packageDays, undefined, 'incomplete times are no data');
   });
 
   it('keeps no publisher names or e-mails in the cache', async () => {
@@ -519,6 +542,8 @@ describe('asScanned', () => {
     newPublisher: true,
     burst: 3,
     dormantDays: 900,
+    packageDays: 2,
+    leftTrustedPublisher: true,
     current: { version: '1.0.1', hasInstallScript: false, provenance: false },
   });
 
@@ -529,6 +554,8 @@ describe('asScanned', () => {
     assert.equal(week.newPublisher, undefined, 'nor publisher');
     assert.equal(week.burst, undefined, 'nor burst');
     assert.equal(week.dormantDays, undefined, 'nor time since the last release');
+    assert.equal(week.packageDays, undefined, 'nor the age of the package');
+    assert.equal(week.leftTrustedPublisher, undefined, 'nor who published');
     assert.ok(week.current);
     assert.deepEqual(asScanned(deep(24 * 60), NOW), { uploadedAt: deep(24 * 60).uploadedAt, old: true });
     assert.deepEqual(asScanned({ removed: true }, NOW), { removed: true });
@@ -562,12 +589,12 @@ describe('readProvenance', () => {
     const payload = Buffer.from(
       JSON.stringify({
         predicate: {
-          invocation: { configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint: '.github/workflows/publish.yml' } },
+          invocation: { environment: { GITHUB_EVENT_NAME: 'push' }, configSource: { uri: 'git+https://github.com/Acme/Lib@refs/heads/main', entryPoint: '.github/workflows/publish.yml' } },
         },
       }),
     ).toString('base64');
     const doc = { attestations: [{ predicateType: 'https://slsa.dev/provenance/v0.2', bundle: { dsseEnvelope: { payload } } }] };
-    assert.deepEqual(readProvenance(doc), { repository: 'github.com/acme/lib', workflow: '.github/workflows/publish.yml' });
+    assert.deepEqual(readProvenance(doc), { repository: 'github.com/acme/lib', workflow: '.github/workflows/publish.yml', ref: 'refs/heads/main', event: 'push' });
     assert.equal(readProvenance({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1', bundle: { dsseEnvelope: { payload: '!!' } } }] }), undefined);
   });
 });

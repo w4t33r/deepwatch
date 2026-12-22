@@ -1,5 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
+import { binCommands } from './bin.ts';
 import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
 
 /** The fields of a `packages` entry that deepwatch reads. */
@@ -14,6 +15,7 @@ interface NpmLockEntry {
   devOptional?: unknown;
   hasInstallScript?: unknown;
   inBundle?: unknown;
+  bin?: unknown;
 }
 
 const NODE_MODULES = 'node_modules/';
@@ -76,6 +78,7 @@ export function readNpmLockfile(text: string): LockfileData {
     }
     const resolved = typeof entry.resolved === 'string' ? entry.resolved : undefined;
     const integrity = typeof entry.integrity === 'string' ? entry.integrity : undefined;
+    const bin = binCommands(name, entry.bin);
     out.add({
       name,
       version: entry.version,
@@ -87,6 +90,7 @@ export function readNpmLockfile(text: string): LockfileData {
       ...(resolved !== undefined && { resolved }),
       ...(integrity !== undefined && { integrity }),
       ...(entry.inBundle === true && { bundled: true }),
+      ...(bin.length > 0 && { bin }),
     });
   }
   return out.data();

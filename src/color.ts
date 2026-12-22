@@ -5,6 +5,7 @@ export interface Paint {
   yellow: (text: string) => string;
   green: (text: string) => string;
   bold: (text: string) => string;
+  dim: (text: string) => string;
 }
 
 /**
@@ -24,6 +25,6 @@ const plain = (text: string) => text;
 /** ANSI colors, or functions that leave the text as it is. */
 export function paint(enabled: boolean): Paint {
   return enabled
-    ? { red: sgr(31, 39), yellow: sgr(33, 39), green: sgr(32, 39), bold: sgr(1, 22) }
-    : { red: plain, yellow: plain, green: plain, bold: plain };
+    ? { red: sgr(31, 39), yellow: sgr(33, 39), green: sgr(32, 39), bold: sgr(1, 22), dim: sgr(2, 22) }
+    : { red: plain, yellow: plain, green: plain, bold: plain, dim: plain };
 }

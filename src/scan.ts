@@ -4,16 +4,18 @@ import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck, type ContentTarget } from './content/check.ts';
 import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
+import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
-import { INTRODUCED_MAX, introducedBy } from './lockfile/introduced.ts';
+import { binSignal, shadowedCommands } from './lockfile/bin.ts';
+import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { buildFindings, type FailOn, type Finding } from './score.ts';
+import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -28,6 +30,8 @@ export interface ScanOptions {
   cooldownHours?: number;
   /** More registries that lockfile URLs may point to (`--registry`), besides npmjs and .npmrc. */
   registries?: string[];
+  /** Accepted risk (`--allowlist`): left out of the verdict, kept in the report. */
+  allowlist?: readonly AllowEntry[];
   /** Read the tarballs of suspicious versions (`--no-content` turns it off). Default true. */
   content?: boolean;
   /** For `npm_config_registry` and `npm_config_userconfig`. Default: process.env. */
@@ -36,6 +40,8 @@ export interface ScanOptions {
   epssBaseUrl?: string;
   http?: HttpOptions;
   now?: () => Date;
+  /** Told what the scan is doing, for a progress line. */
+  onProgress?: (text: string) => void;
 }
 
 export interface Report {
@@ -62,6 +68,8 @@ export interface Report {
     /** Packages whose tarball contents were read (suspicious versions only). */
     contentChecked: number;
     failing: number;
+    /** Findings that would fail without the allowlist. */
+    allowed: number;
   };
   /** Data freshness; absent when no advisory had a CVE to look up. */
   intel?: {
@@ -91,6 +99,14 @@ export async function scan(opts: ScanOptions): Promise<Report> {
         'pass --registry <url> or set registry in the .npmrc next to the lockfile',
     );
   }
+  // Offline, and for versions of any age. pnpm and Yarn 1 do not record the commands:
+  // there the registry tells, for recent versions (signals.ts).
+  for (const e of parsed.entries) {
+    const signal = binSignal(shadowedCommands(e.name, e.bin ?? []));
+    const id = `${e.name}@${e.version}`;
+    const known = signals.get(id) ?? [];
+    if (signal && !known.some((s) => s.code === signal.code)) signals.set(id, [...known, signal]);
+  }
   // A URL that is not what it should be is not fetched, not even for a HEAD request.
   const untrusted = new Set([...signals].filter(([, list]) => list.some(isUrlSignal)).map(([id]) => id));
   const trusted = (p: { name: string; version: string }) => !untrusted.has(`${p.name}@${p.version}`);
@@ -111,12 +127,16 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
+  const step = opts.onProgress ?? (() => {});
+  step(`Looking up ${registry.length} packages`);
   const [osv, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
       now: now(),
       cooldownHours,
+      onChecked: (done, total) =>
+        step(done < total ? `Checking releases on the registry: ${done} of ${total}` : 'Waiting for advisories (OSV)'),
       ...(opts.http && { http: opts.http }),
     }),
     checkConfusion(registry.filter(trusted), {
@@ -130,7 +150,10 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {
     const found: Signal[] = hijackSignals(f, now(), cooldownHours);
-    if (found.length > 0) signals.set(id, [...(signals.get(id) ?? []), ...found]);
+    // The lockfile may have told already that it installs a command over a known one.
+    const known = signals.get(id) ?? [];
+    const fresh = found.filter((s) => s.code !== 'bin-shadows-command' || !known.some((k) => k.code === s.code));
+    if (fresh.length > 0) signals.set(id, [...known, ...fresh]);
     const pkg = byId.get(id);
     if (pkg && wantsContentCheck(f, found)) {
       targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, points: found.reduce((n, s) => n + s.points, 0) });
@@ -151,6 +174,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   let contentChecked = 0;
   if (opts.content !== false && targets.length > 0) {
+    step(`Reading ${targets.length} suspicious tarball(s)`);
     // The most suspicious first, so a limit leaves out the least.
     targets.sort((a, b) => b.points - a.points || (a.pkg.name < b.pkg.name ? -1 : 1));
     const contents = await checkContents(targets, { cacheDir: opts.cacheDir, ...(opts.http && { http: opts.http }) });
@@ -162,6 +186,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const cves = new Set([...osv.advisories.values()].flatMap((a) => a.cves));
   let intel: Intel | undefined;
   if (cves.size > 0) {
+    step('Loading exploit data (CISA KEV, EPSS)');
     intel = await loadIntel(cves, {
       cacheDir: opts.cacheDir,
       ...(opts.offline && { offline: true }),
@@ -175,15 +200,22 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   // Every package: a tampered entry may not look like a registry package at all.
   const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
+  const failingAtFirst = findings.filter((f) => f.failing);
+  if (opts.allowlist) warnings.push(...applyAllowlist(findings, opts.allowlist, opts.failOn, now()));
+  warnings.push(...unjudged(findings, opts.failOn));
   const lines = new LineFinder(text);
   // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
-  const via = introducedBy(parsed, manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]));
+  const extraRoots = manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]);
+  const via = introducedBy(parsed, extraRoots);
+  const paths = shortestPaths(parsed, findings.filter((f) => f.failing).map((f) => `${f.name}@${f.version}`), extraRoots);
   for (const f of findings) {
     const direct = via.get(`${f.name}@${f.version}`);
     if (direct) {
       f.introducedBy = direct.slice(0, INTRODUCED_MAX);
       f.introducedByCount = direct.length;
     }
+    const path = paths.get(`${f.name}@${f.version}`);
+    if (path) f.introducedPath = path;
     const previous = facts.facts.get(`${f.name}@${f.version}`)?.previous?.version;
     if (previous !== undefined) f.previous = previous;
     const line = lines.line(f.paths[0], f.signals.flatMap((s) => s.url ?? []));
@@ -206,6 +238,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
       lockfileIssues: findings.filter((f) => f.signals.some((s) => s.code.startsWith('lockfile-'))).length,
       contentChecked,
       failing,
+      allowed: failingAtFirst.filter((f) => !f.failing).length,
     },
     warnings,
     findings,

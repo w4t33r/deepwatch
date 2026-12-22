@@ -1,156 +1,126 @@
-import { ACTION_LABELS, actionKind, planActions, type Action, type ActionKind } from './actions.ts';
-import { paint, type Paint } from './color.ts';
-import type { Reason } from './score.ts';
+import { paint } from './color.ts';
+import type { Finding, RatedAdvisory } from './score.ts';
 import type { Report } from './scan.ts';
 import { clean } from './text.ts';
+import type { Signal } from './types.ts';
 
-/**
- * Terminal table, one row per flagged package, highest score first. Rows that meet
- * --fail-on start with "!". WHY lists hijack signals first, then the reasons of the top
- * advisory, separated by " | ". Names, versions and reasons come from the lockfile, the
- * registry and advisories, so every cell is made safe to print.
- *
- *     SCORE  PACKAGE               FIX      ADV  WHY
- *   !   100  flatmap-stream@0.1.1  remove     3  malware (MAL-2025-20690)
- *   !    60  some-lib@2.0.1        -          0  published 3 h ago +20; new install script: ...
- *        21  lodash@4.17.20        4.17.21    4  EPSS 0.21 (top 2.4%) +6; HIGH +15
- *
- * Below the table, when something fails, what to do about each failing package (the
- * last thing on screen after a run), then the summary line. With `color`, failing rows,
- * the action block and the verdict are colored.
- */
-export function renderTable(report: Report, color = false): string {
-  const c = paint(color);
-  const lines: string[] = [];
-  if (report.findings.length > 0) {
-    const rows = report.findings.map((f) =>
-      [
-        f.failing ? '!' : ' ',
-        String(f.score),
-        `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`,
-        f.fix ?? (f.malicious ? 'remove' : '-'),
-        String(f.advisories.length),
-        [formatReasons(f.signals), formatReasons(f.reasons)].filter(Boolean).join(' | '),
-      ].map((cell) => clean(cell) || ' '),
-    );
-    const head = [' ', 'SCORE', 'PACKAGE', 'FIX', 'ADV', 'WHY'];
-    const width = (col: number) => Math.max(...[head, ...rows].map((r) => (r[col] ?? '').length));
-    const right = new Set([1, 4]);
-    // Pad first, then color: escape codes have no width on screen.
-    const fmt = (r: string[], color?: (text: string) => string) =>
-      r
-        .map((cell, i) => {
-          const padded = i === r.length - 1 ? cell : right.has(i) ? cell.padStart(width(i)) : cell.padEnd(width(i));
-          return color && i <= 1 ? color(padded) : padded;
-        })
-        .join('  ');
-    lines.push(
-      fmt(head),
-      ...report.findings.map((f, i) => fmt(rows[i] as string[], f.failing ? tint(actionKind(f), c) : undefined)),
-      '',
-    );
-  }
-  const actions = planActions(report);
-  if (actions.length > 0) lines.push(...renderActions(actions, c), '');
-  lines.push(summaryLine(report, color));
-  return lines.join('\n') + '\n';
-}
+/** A rise of the EPSS probability in 30 days that is worth a mention. */
+const EPSS_RISING = 0.05;
 
-/**
- * The action block: per failing package, where it is, why it fails and what to do.
- *
- *   ACTION REQUIRED: 1 package(s)
- *
- *   MALWARE  flatmap-stream@0.1.1 (dev)
- *     at   node_modules/flatmap-stream
- *     why  GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious code in flatmap-stream, https://osv.dev/...
- *     do   Do not install it. Remove it: upgrade or drop the package that depends on it.
- */
-export function renderActions(actions: readonly Action[], c: Paint = paint(false)): string[] {
-  const lines = [c.bold(`ACTION REQUIRED: ${actions.length} package(s)`)];
-  const block = (label: string, items: readonly string[]) =>
-    items.map((item, i) => `${i === 0 ? `  ${label.padEnd(5)}` : ' '.repeat(7)}${item}`);
-  for (const a of actions) {
-    lines.push(
-      '',
-      `${tint(a.kind, c)(c.bold(ACTION_LABELS[a.kind]))}  ${a.pkg}`,
-      ...block('at', a.at === '-' ? [] : [a.at]),
-      ...block('via', a.via ? [a.via] : []),
-      ...block('why', a.why),
-      ...block('do', a.steps),
-    );
-  }
-  return lines;
-}
-
-/** Red for what is certain or exploited, yellow for what still needs a look. */
-function tint(kind: ActionKind, c: Paint): (text: string) => string {
-  return kind === 'hijack' || kind === 'advisory' ? c.yellow : c.red;
-}
-
+/** The verdict and the counts on one line: stderr with `--json -`, and the GitHub step summary. */
 export function summaryLine(report: Report, color = false): string {
   const c = paint(color);
   const s = report.summary;
-  const policy = typeof report.failOn === 'number' ? `score >= ${report.failOn}` : report.failOn;
   const parts = [
     `${s.checked} package(s) checked`,
     ...(s.notChecked > 0 ? [`${s.notChecked} not checked`] : []),
     `${s.vulnerable} with advisories`,
     `${s.flagged} with hijack signals`,
     ...(s.lockfileIssues > 0 ? [`${s.lockfileIssues} with lockfile problems`] : []),
-    `${s.failing} at --fail-on ${policy}`,
+    ...(s.allowed > 0 ? [`${s.allowed} allowed`] : []),
+    `${s.failing} at --fail-on ${report.failOn}`,
   ];
   return `${parts.join(', ')}: ${report.failed ? c.bold(c.red('FAIL')) : c.green('PASS')}`;
 }
 
 const CSV_HEADER = [
-  'score',
   'failing',
   'package',
   'version',
   'dev',
   'malicious',
   'kev',
+  'max_cvss',
   'max_epss',
   'severity',
   'fix',
   'advisories',
-  'reasons',
   'hijack_score',
   'signals',
   'introduced_by',
+  'allowed',
 ];
 
-/** One row per flagged package; advisory ids, reasons and signals are joined with "; ". */
+/** One row per flagged package; advisory ids and signals are joined with "; ". */
 export function renderCsv(report: Report): string {
   const rows = report.findings.map((f) => {
-    const epss = Math.max(-1, ...f.advisories.map((a) => a.epss?.epss ?? -1));
     const severity = f.advisories.find((a) => a.severity)?.severity ?? '';
     return [
-      f.score,
       f.failing,
       f.name,
       f.version,
       f.dev,
       f.malicious,
       f.kev,
-      epss < 0 ? '' : epss,
+      f.cvss ?? '',
+      f.epss ?? '',
       severity,
       f.fix ?? '',
       f.advisories.map((a) => a.id).join('; '),
-      formatReasons(f.reasons),
       f.hijackScore,
-      formatReasons(f.signals),
+      formatSignals(f.signals),
       (f.introducedBy ?? []).join('; '),
+      allowedText(f).join('; '),
     ].map((v) => csvCell(String(v)));
   });
   return [CSV_HEADER, ...rows].map((r) => r.join(',')).join('\r\n') + '\r\n';
 }
 
-function formatReasons(reasons: readonly Reason[]): string {
-  return reasons
-    .map((r) => (r.points === 0 ? r.text : `${r.text} ${r.points > 0 ? '+' : ''}${r.points}`))
-    .join('; ');
+/** `allowed until 2027-03-01 (template() is not used): GHSA-..., fresh`, one text per reason. */
+export function allowedText(f: Finding): string[] {
+  const groups = new Map<string, Set<string>>();
+  for (const { id, reason, expires } of f.allowed ?? []) {
+    const why = `(${clean(reason, 120)})`;
+    const key = `allowed until ${expires} ${why}`;
+    groups.set(key, (groups.get(key) ?? new Set()).add(id));
+  }
+  return [...groups].map(([key, ids]) => `${key}: ${[...ids].map((id) => clean(id, 60)).join(', ')}`);
+}
+
+/** `published 3 h ago +20; new install script: ... +40`. */
+export function formatSignals(signals: readonly Signal[]): string {
+  return signals.map(signalText).join('; ');
+}
+
+/** `published 3 h ago +20`. */
+export function signalText(s: Pick<Signal, 'text' | 'points'>): string {
+  return s.points === 0 ? s.text : `${s.text} +${s.points}`;
+}
+
+/** `CVSS 7.5 HIGH, EPSS 0.12%, in CISA KEV since 2021-12-10`; missing numbers are named. */
+export function ratingText(a: RatedAdvisory): string {
+  if (a.malicious) return 'malware';
+  const delta = a.epssDelta30d ?? 0;
+  return [
+    a.cvss ? cvssText(a.cvss.score) : a.severity ? `${a.severity} (no CVSS score)` : 'no CVSS score',
+    a.epss
+      ? `EPSS ${percent(a.epss.epss)}${delta >= EPSS_RISING ? ` (up from ${percent(a.epss.epss - delta)} in 30 days)` : ''}`
+      : 'no EPSS score',
+    ...(a.kev ? [`in CISA KEV since ${clean(a.kev.dateAdded, 20)}${a.kev.knownRansomware ? ', used by ransomware' : ''}`] : []),
+  ].join(', ');
+}
+
+/** `CVSS 7.5 HIGH`, with the rating the CVSS specification gives the number. */
+export function cvssText(score: number): string {
+  const word = score >= 9 ? 'CRITICAL' : score >= 7 ? 'HIGH' : score >= 4 ? 'MEDIUM' : score > 0 ? 'LOW' : 'NONE';
+  return `CVSS ${score.toFixed(1)} ${word}`;
+}
+
+/** A probability from 0 to 1 as `0.12%` or `94%`. */
+export function percent(p: number): string {
+  const n = p * 100;
+  return n >= 10 ? `${Math.round(n)}%` : n > 0 && n < 0.01 ? '<0.01%' : `${Number(n.toPrecision(2))}%`;
+}
+
+/** What a finding is about in a few words: `malware`, `CVSS 9.8 CRITICAL, hijack score 20`. */
+export function badge(f: Finding): string {
+  const level = f.advisories.find((a) => a.severity)?.severity;
+  return [
+    ...(f.malicious ? ['malware'] : []),
+    ...(f.kev ? ['in CISA KEV'] : []),
+    ...(f.malicious ? [] : f.cvss !== undefined ? [cvssText(f.cvss)] : level ? [level] : f.advisories.length > 0 ? ['vulnerable'] : []),
+    ...(f.hijackScore > 0 ? [`hijack score ${f.hijackScore}`] : []),
+  ].join(', ') || 'nothing found';
 }
 
 /**

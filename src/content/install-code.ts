@@ -1,4 +1,5 @@
 import { clean } from '../text.ts';
+import { MAX_GYP, readGyp } from './gyp.ts';
 
 /**
  * The code a package runs when it is installed: what its install hooks name, and the
@@ -34,13 +35,15 @@ export interface InstallCode {
   sources: Source[];
   /** What could not be read, safe to print, e.g. `postinstall runs setup.js, which is not in the package`. */
   unread: string[];
+  /** Build files that look like a payload, with the reason (see gyp.ts). */
+  riskyBuild: Array<{ file: string; why: string }>;
 }
 
 /** What one part of a command runs. `dir` is where a `cd` before it went, if anywhere. */
 export interface Target {
   file?: string;
   /** What runs the file; absent when it is started directly (`./setup`). */
-  runner?: 'node' | 'shell';
+  runner?: 'node' | 'shell' | 'other';
   inline?: string;
   /** A script of the same package.json. */
   script?: string;
@@ -56,6 +59,8 @@ const JS = /\.(?:c|m)?js$/;
 const SHELL = /^(?:ba|z|da)?sh$/;
 /** Words before the command itself: `cross-env A=1 node x.js`. */
 const WRAPPERS = new Set(['env', 'cross-env', 'cross-env-shell', 'exec', 'command', 'time', 'sudo', 'nohup']);
+/** Languages deepwatch has no rules for: their scripts are read as text, and named when that is not possible. */
+const OTHER_RUNNERS = /^(?:python[\d.]*|py|perl|ruby|php|deno|tsx|ts-node|osascript|cscript|wscript)$/;
 /** Code that starts other processes: strings naming the package's own scripts are followed too. */
 export const STARTS_PROCESSES = /\bchild_process\b|\bexecSync\s*\(|\bspawnSync\s*\(|\bworker_threads\b/;
 
@@ -86,7 +91,9 @@ function parseManifest(files: ReadonlyMap<string, Uint8Array>): Manifest | undef
     hooks,
     scripts,
     ...(typeof doc['main'] === 'string' && { main: doc['main'] }),
-    implicitBuild: files.has('binding.gyp') && hooks['install'] === undefined && hooks['preinstall'] === undefined,
+    // `"gypfile": false` tells npm not to build (better-sqlite3 has prebuilt binaries).
+    implicitBuild:
+      files.has('binding.gyp') && doc['gypfile'] !== false && hooks['install'] === undefined && hooks['preinstall'] === undefined,
     dependencies: [...new Set(dependencies)].sort(),
   };
 }
@@ -103,6 +110,7 @@ export function installCode(contents: Contents): InstallCode {
 function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | undefined): InstallCode {
   const sources: Source[] = [];
   const unread = new Set<string>();
+  const riskyBuild: InstallCode['riskyBuild'] = [];
   const seenFiles = new Set<string>();
   const seenScripts = new Set<string>();
   const queue: Array<{ path: string; shell: boolean }> = [];
@@ -140,14 +148,13 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
         if (/(?:^|\/)node_modules\//.test(target.file)) continue;
         if (path === undefined) unread.add(`${shown}, which is not in the package`);
         else if (executableKind(files.get(path))) unread.add(`${shown}, a compiled program`);
+        else if (target.runner === 'other') enqueue(path);
         else enqueue(path, target.runner ? target.runner === 'shell' : !JS.test(path) && isShellScript(files.get(path)));
       }
     }
   };
 
-  for (const [hook, command] of Object.entries(manifest?.hooks ?? {})) {
-    seenScripts.add(hook);
-    runs(hook, command);
+  const drain = (hook: string) => {
     for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
       const data = files.get(next.path) as Uint8Array;
       const text = readText(data);
@@ -156,8 +163,34 @@ function follow(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest | und
       if (next.shell) for (const line of text.split('\n')) runs(hook, line);
       else loads(text, folderOf(next.path));
     }
+  };
+
+  for (const [hook, command] of Object.entries(manifest?.hooks ?? {})) {
+    seenScripts.add(hook);
+    runs(hook, command);
+    drain(hook);
   }
-  return { sources, unread: [...unread] };
+  // Whether npm builds it by itself or a hook does: with a binding.gyp there is a build.
+  if (manifest && (manifest.implicitBuild || Object.keys(manifest.hooks).length > 0) && files.has('binding.gyp')) {
+    const builds = ['binding.gyp'];
+    for (const path of builds) {
+      const data = files.get(path) as Uint8Array;
+      if (data.length > MAX_GYP) unread.add(`only the first ${MAX_GYP / 1024 / 1024} MB of ${clean(path, 80)} were read`);
+      const gyp = readGyp(readText(data));
+      for (const why of gyp.risks) riskyBuild.push({ file: path, why });
+      for (const command of gyp.commands) {
+        // gyp runs a command in the folder of the file.
+        const dir = folderOf(path);
+        runs(path, dir === '' ? command : `cd ${dir} && ${command}`);
+      }
+      drain(path);
+      for (const include of gyp.includes) {
+        const found = joinPath(folderOf(path), include);
+        if (files.has(found) && !builds.includes(found) && builds.length < MAX_FILES) builds.push(found);
+      }
+    }
+  }
+  return { sources, unread: [...unread], riskyBuild };
 }
 
 /**
@@ -196,6 +229,9 @@ export function commandTargets(command: string, from = ''): Target[] {
       if (what === undefined) continue;
       if (name === 'bun' && /\.(?:[cm]?[jt]s)$/.test(what)) add({ file: what, runner: 'node' });
       else if (run || name !== 'npm' || /^(?:test|start|stop|restart)$/.test(what)) add({ script: what });
+    } else if (OTHER_RUNNERS.test(name)) {
+      const file = words.slice(1).find((w) => /\.\w+$/.test(w) && !w.startsWith('-') && !w.includes('://'));
+      if (file !== undefined) add({ file, runner: 'other' });
     } else if (/^\.{1,2}\/|\.(?:c|m)?js$|\.sh$/.test(head)) {
       add({ file: head });
     }

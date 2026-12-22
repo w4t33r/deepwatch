@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
-import { actionFor } from './actions.ts';
+import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
+import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
 import { paint } from './color.ts';
@@ -9,6 +10,7 @@ import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec } from './lockfile/spec.ts';
+import { binSignal } from './lockfile/bin.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import {
@@ -16,14 +18,16 @@ import {
   lookup,
   nearbyVersions,
   packageExists,
+  shadowsOf,
   type PackageDocs,
   type ProvenanceSource,
   type RegistryFacts,
 } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { renderActions } from './report.ts';
-import { buildFindings, type FailOn, type Finding, type Reason } from './score.ts';
+import { allowedText, badge, ratingText, signalText } from './report.ts';
+import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
+import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
@@ -31,7 +35,7 @@ import { VERSION } from './version.ts';
 /**
  * `deepwatch inspect <name@version>`: everything deepwatch can tell about one package
  * version, for deciding whether it was hijacked. The registry part has no age limits
- * (unlike a scan), but the score and the verdict are the ones a scan would give.
+ * (unlike a scan), but the hijack score and the verdict are the ones a scan would give.
  */
 
 export interface InspectOptions {
@@ -44,6 +48,8 @@ export interface InspectOptions {
   registry?: string;
   /** Show this package's entries in a lockfile, and check them for tampering. */
   lockfile?: string;
+  /** Accepted risk (`--allowlist`), as in a scan: only the entries for this version matter. */
+  allowlist?: readonly AllowEntry[];
   /** Read the tarball when a scan would (`--no-content` turns it off). Default true. */
   content?: boolean;
   offline?: boolean;
@@ -92,6 +98,10 @@ export interface Inspection {
     };
     /** No earlier version was published by this npm account (the account's name is not kept). */
     firstByPublisher?: boolean;
+    /** The previous version was published by CI (trusted publishing), this one was not. */
+    leftTrustedPublisher?: boolean;
+    /** Days from the package's first version to this one. */
+    packageDays?: number;
   };
   lockfile?: {
     path: string;
@@ -112,6 +122,9 @@ const CONTENT_CODES: ReadonlySet<string> = new Set([
   'manifest-mismatch',
   'install-capability-added',
   'obfuscated-code',
+  'risky-build-file',
+  'runtime-capability-added',
+  'disguised-file',
   'new-binary',
   'content-integrity-mismatch',
 ]);
@@ -183,13 +196,16 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   // A name the registry never had was not removed: no registry signal for it.
   const scanned = facts && status !== 'unknown-package' ? asScanned(facts, now(), cooldownHours) : undefined;
   const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
+  // At any age, as a scan does from the lockfile.
+  const bin = binSignal(shadowsOf(name, found.docs?.versions[version]));
   // A scan checks the names the project chose: here the one asked about, unless the
   // lockfile says it only came in through another package.
   const squat = lock?.pkg && !lock.direct.has(name) ? undefined : typosquatSignal(name);
   const signals: Signal[] = [
     ...(lock?.signals ?? []),
+    ...(bin ? [bin] : []),
     ...(confusion.signals.get(id) ?? []),
-    ...registrySignals,
+    ...registrySignals.filter((s) => s.code !== 'bin-shadows-command'),
     ...(squat ? [squat] : []),
   ];
   // The same rule as a scan, so the verdict stays the same; a tampered lockfile URL is never fetched.
@@ -208,6 +224,11 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
     }
   }
   const [finding] = buildFindings([pkg], osv.byPackage, osv.advisories, intel, opts.failOn, new Map([[id, signals]]));
+  if (opts.allowlist) {
+    const own = opts.allowlist.filter((e) => e.package === id);
+    warnings.push(...applyAllowlist(finding ? [finding] : [], own, opts.failOn, now()));
+  }
+  if (finding) warnings.push(...unjudged([finding], opts.failOn));
   if (finding && facts?.previous) finding.previous = facts.previous.version;
 
   return {
@@ -331,6 +352,8 @@ function registryView(
     ...(facts.previous?.provenanceSource && { previousSource: facts.previous.provenanceSource }),
   };
   if (facts.newPublisher) view.firstByPublisher = true;
+  if (facts.leftTrustedPublisher) view.leftTrustedPublisher = true;
+  if (facts.packageDays !== undefined) view.packageDays = facts.packageDays;
   return view;
 }
 
@@ -354,8 +377,8 @@ function diffDependencies(before: Map<string, string>, after: Map<string, string
 }
 
 /** The inspection as text, in sections; every string from outside is made safe to print. */
-export function renderInspection(i: Inspection, color = false): string {
-  const c = paint(color);
+export function renderInspection(i: Inspection, style: Style = {}): string {
+  const c = paint(style.color ?? false);
   const r = i.registry;
   const out: string[] = [
     c.bold(clean(`${i.package.name}@${i.package.version}`)),
@@ -422,7 +445,10 @@ export function renderInspection(i: Inspection, color = false): string {
     out.push(
       ...row(
         'publisher',
-        r.firstByPublisher ? 'first release by this npm account' : 'no sign of a new npm account',
+        [
+          r.firstByPublisher ? 'first release by this npm account' : 'no sign of a new npm account',
+          ...(r.leftTrustedPublisher ? ['with a personal token, while CI published the previous version'] : []),
+        ].join(', '),
       ),
     );
   }
@@ -431,10 +457,10 @@ export function renderInspection(i: Inspection, color = false): string {
   const advisories = i.finding?.advisories ?? [];
   if (advisories.length === 0) out.push('  none known to OSV');
   for (const a of advisories) {
-    const head = `${a.id}${a.severity ? ` (${a.severity})` : ''}${a.malicious ? ' MALWARE' : ''}, score ${a.score}`;
+    const head = `${a.id}${a.malicious ? ' MALWARE' : ''}`;
     out.push(`  ${clean(head)}: ${clean(a.summary ?? '', 100)}`);
     out.push(`    https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`);
-    if (a.reasons.length > 0) out.push(`    ${clean(reasons(a.reasons))}`);
+    if (!a.malicious) out.push(`    ${clean(ratingText(a))}`);
   }
 
   out.push('', c.bold('Contents'));
@@ -442,7 +468,7 @@ export function renderInspection(i: Inspection, color = false): string {
   else {
     const found = (i.finding?.signals ?? []).filter((s) => CONTENT_CODES.has(s.code));
     out.push(...(found.length > 0
-      ? found.map((s) => `  ${clean(s.text, 200)} +${s.points}`)
+      ? found.map((s) => `  ${clean(signalText(s), 220)}`)
       : ['  no new capability in install-time code, no new executable or obfuscated file']));
   }
 
@@ -457,31 +483,37 @@ export function renderInspection(i: Inspection, color = false): string {
     }
   }
 
-  out.push('', `${c.bold('Score')} ${i.finding?.score ?? 0}`);
-  const why = [...(i.finding?.signals ?? []), ...(i.finding?.reasons ?? [])];
-  out.push(...(why.length > 0 ? why.map((s) => `  ${clean(reasons([s]))}`) : ['  nothing found']));
+  out.push('', `${c.bold('Hijack score')} ${i.finding?.hijackScore ?? 0}`);
+  const why = i.finding?.signals ?? [];
+  out.push(...(why.length > 0 ? why.map((s) => `  ${clean(signalText(s))}`) : ['  no signal of a takeover']));
+  for (const text of i.finding ? allowedText(i.finding) : []) out.push(`  ${text}`);
   if (i.finding?.failing) {
-    out.push('', ...renderActions([actionFor(i.finding, i.lockfile?.path ?? 'package-lock.json')], c));
+    const action = actionFor(i.finding, { lockfile: i.lockfile?.path ?? 'package-lock.json', failOn: i.failOn });
+    const color = action.kind === 'hijack' || action.kind === 'advisory' ? c.yellow : c.red;
+    out.push(
+      '',
+      `${color(c.bold(`✖ ${ACTION_LABELS[action.kind]}`))}  ${ACTION_MEANING[action.kind]}`,
+      '',
+      ...renderAction(action, { c, width: widthOf(style) }),
+    );
   }
-  out.push('', inspectSummary(i, color));
+  const id = clean(`${i.package.name}@${i.package.version}`);
+  const verdict = `${id} ${i.failed ? 'blocks an install' : 'does not block an install'}${i.finding ? ` (${badge(i.finding)})` : ''}`;
+  out.push('', ...verdictLines(i, verdict, c, widthOf(style)));
   return `${out.join('\n')}\n`;
 }
 
+/** The verdict on one line: stderr with `--json -`. */
 export function inspectSummary(i: Inspection, color = false): string {
   const c = paint(color);
-  const policy = typeof i.failOn === 'number' ? `score >= ${i.failOn}` : i.failOn;
   const verdict = i.failed ? c.bold(c.red('FAIL')) : c.green('PASS');
   const pkg = clean(`${i.package.name}@${i.package.version}`);
-  return `${pkg}: score ${i.finding?.score ?? 0} at --fail-on ${policy}: ${verdict}`;
+  return `${pkg}: ${i.finding ? badge(i.finding) : 'nothing found'}, at --fail-on ${i.failOn}: ${verdict}`;
 }
 
 function row(label: string, value: string | readonly string[]): string[] {
   const items = typeof value === 'string' ? [value] : value;
   return items.map((item, n) => `  ${(n === 0 ? label : '').padEnd(13)} ${clean(item, 200)}`);
-}
-
-function reasons(list: readonly Reason[]): string {
-  return list.map((r) => (r.points === 0 ? r.text : `${r.text} ${r.points > 0 ? '+' : ''}${r.points}`)).join('; ');
 }
 
 /** `2026-12-21 08:26 UTC`. */

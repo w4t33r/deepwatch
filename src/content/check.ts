@@ -44,8 +44,8 @@ export interface ContentResult {
 }
 
 const CACHE_FILE = 'content.json';
-/** 2: install code is followed all the way, and what could not be read is kept. */
-const CACHE_VERSION = 2;
+/** 5: code that runs on import is compared too (runtime.ts). */
+const CACHE_VERSION = 5;
 const DEFAULT_LIMIT = 20;
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;

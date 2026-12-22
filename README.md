@@ -189,6 +189,7 @@ telling when each one came out takes the full packument, which is only read with
 | Published less than `--cooldown` hours ago (default 72) | +20 |
 | The first release of the package in more than a year (within the cooldown) | +20 |
 | Two or more other release versions published within 24 hours of it (within the cooldown) | +15 |
+| Installs a command named like one that scripts expect from the system or the package manager (`node`, `npm`, `git`, `curl`, ...): `node_modules/.bin` comes first in the PATH of `npm run`, so its file runs instead | +60 |
 | The package itself first appeared less than 30 days before this version (within the cooldown; then a burst does not count) | +15 |
 
 The signals add up to a hijack score, capped at 100; a package's score is the higher

@@ -14,7 +14,7 @@ import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
-import type { Env, Signal } from './types.ts';
+import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
 export interface ScanOptions {
@@ -96,6 +96,13 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const trusted = (p: { name: string; version: string }) => !untrusted.has(`${p.name}@${p.version}`);
 
   const registry = pkgs.filter((p) => p.source === 'registry');
+  const byId = new Map<string, LockedPackage>();
+  const idsByName = new Map<string, string[]>();
+  for (const p of registry) {
+    const id = `${p.name}@${p.version}`;
+    byId.set(id, p);
+    idsByName.set(p.name, [...(idsByName.get(p.name) ?? []), id]);
+  }
   const other = pkgs.filter((p) => p.source !== 'registry');
   if (other.length > 0) {
     const list = other.map((p) => `${p.name}@${p.version} (${p.source})`).join(', ');
@@ -124,7 +131,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   for (const [id, f] of facts.facts) {
     const found: Signal[] = hijackSignals(f, now(), cooldownHours);
     if (found.length > 0) signals.set(id, [...(signals.get(id) ?? []), ...found]);
-    const pkg = registry.find((p) => `${p.name}@${p.version}` === id);
+    const pkg = byId.get(id);
     if (pkg && wantsContentCheck(f, found)) {
       targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, points: found.reduce((n, s) => n + s.points, 0) });
     }
@@ -137,8 +144,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   for (const name of new Set([...parsed.directNames, ...manifest.names, ...added])) {
     const squat = typosquatSignal(name);
     if (!squat) continue;
-    for (const p of registry.filter((r) => r.name === name)) {
-      const id = `${p.name}@${p.version}`;
+    for (const id of idsByName.get(name) ?? []) {
       signals.set(id, [...(signals.get(id) ?? []), squat]);
     }
   }

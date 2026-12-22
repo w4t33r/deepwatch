@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 
-import { actionFor } from './actions.ts';
+import { ACTION_LABELS, ACTION_MEANING, actionFor } from './actions.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { queryOsv } from './advisories/osv.ts';
 import { checkContents, wantsContentCheck } from './content/check.ts';
@@ -23,7 +23,8 @@ import {
 } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { allowedText, renderActions } from './report.ts';
+import { allowedText } from './report.ts';
+import { renderAction, verdictLines, widthOf, type Style } from './terminal.ts';
 import { buildFindings, type FailOn, type Finding, type Reason } from './score.ts';
 import { clean } from './text.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
@@ -361,8 +362,8 @@ function diffDependencies(before: Map<string, string>, after: Map<string, string
 }
 
 /** The inspection as text, in sections; every string from outside is made safe to print. */
-export function renderInspection(i: Inspection, color = false): string {
-  const c = paint(color);
+export function renderInspection(i: Inspection, style: Style = {}): string {
+  const c = paint(style.color ?? false);
   const r = i.registry;
   const out: string[] = [
     c.bold(clean(`${i.package.name}@${i.package.version}`)),
@@ -469,12 +470,22 @@ export function renderInspection(i: Inspection, color = false): string {
   out.push(...(why.length > 0 ? why.map((s) => `  ${clean(reasons([s]))}`) : ['  nothing found']));
   for (const text of i.finding ? allowedText(i.finding) : []) out.push(`  ${text}`);
   if (i.finding?.failing) {
-    out.push('', ...renderActions([actionFor(i.finding, i.lockfile?.path ?? 'package-lock.json')], c));
+    const action = actionFor(i.finding, i.lockfile?.path ?? 'package-lock.json');
+    const color = action.kind === 'hijack' || action.kind === 'advisory' ? c.yellow : c.red;
+    out.push(
+      '',
+      `${color(c.bold(`✖ ${ACTION_LABELS[action.kind]}`))}  ${ACTION_MEANING[action.kind]}`,
+      '',
+      ...renderAction(action, { c, width: widthOf(style) }),
+    );
   }
-  out.push('', inspectSummary(i, color));
+  const id = clean(`${i.package.name}@${i.package.version}`);
+  const verdict = `${id} ${i.failed ? 'blocks an install' : 'does not block an install'}, score ${i.finding?.score ?? 0}`;
+  out.push('', ...verdictLines(i, verdict, c, widthOf(style)));
   return `${out.join('\n')}\n`;
 }
 
+/** The verdict on one line: stderr with `--json -`. */
 export function inspectSummary(i: Inspection, color = false): string {
   const c = paint(color);
   const policy = typeof i.failOn === 'number' ? `score >= ${i.failOn}` : i.failOn;

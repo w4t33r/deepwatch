@@ -11,10 +11,11 @@ import { findLockfile } from './lockfile/index.ts';
 import { paint } from './color.ts';
 import { annotations, stepSummary } from './github.ts';
 import { inspect, inspectSummary, renderInspection } from './inspect.ts';
-import { renderCsv, renderTable, summaryLine } from './report.ts';
+import { renderCsv, summaryLine } from './report.ts';
 import { toSarif } from './sarif.ts';
 import { scan, type Report } from './scan.ts';
 import { parseFailOn } from './score.ts';
+import { renderReport, type Style } from './terminal.ts';
 import { clean } from './text.ts';
 import type { Env } from './types.ts';
 import { VERSION } from './version.ts';
@@ -27,6 +28,10 @@ export interface Io {
   stderr: (text: string) => void;
   /** Whether each stream gets ANSI colors (see useColor). Default: neither. */
   color?: { stdout: boolean; stderr: boolean };
+  /** Columns of the terminal stdout is; undefined when it is not one. */
+  width?: number;
+  /** Shows what is going on until the next call; undefined clears it. Only on a terminal. */
+  progress?: (text: string | undefined) => void;
 }
 
 /** Overrides for tests: network stand-ins and fixed time. */
@@ -59,6 +64,7 @@ Options for scan:
                        the .npmrc next to the lockfile (repeatable)
   --allowlist <file>   accepted risk: findings listed there with a reason and a last
                        day do not fail the scan (malware always does)
+  --verbose            list every finding, with the points behind its score
   --json <file>        write the full report as JSON; "-" prints it to stdout
   --csv <file>         write one row per flagged package as CSV
   --sarif <file>       write the findings as SARIF, for GitHub code scanning
@@ -126,6 +132,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     allowNegative: true,
     options: {
       github: { type: 'boolean' },
+      verbose: { type: 'boolean', default: false },
       'fail-on': { type: 'string', default: 'suspect' },
       cooldown: { type: 'string', default: '72' },
       registry: { type: 'string', multiple: true },
@@ -142,8 +149,10 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
   if (positionals.length > 1) throw new InputError('scan takes one lockfile');
   const cooldownHours = parseCooldown(values.cooldown);
 
+  const { progress } = io;
   const report = await scan({
     lockfile: positionals[0] ?? (await findLockfile(process.cwd())),
+    ...(progress && { onProgress: progress }),
     failOn: parseFailOn(values['fail-on']),
     cooldownHours,
     registries: values.registry ?? [],
@@ -157,7 +166,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
     ...(deps.now && { now: deps.now }),
-  });
+  }).finally(() => progress?.(undefined));
 
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of report.warnings) io.stderr(`${warn} ${clean(w)}\n`);
@@ -166,7 +175,7 @@ async function runScan(args: readonly string[], io: Io, deps: Deps): Promise<num
     io.stdout(json);
     io.stderr(`${summaryLine(report, io.color?.stderr ?? false)}\n`);
   } else {
-    io.stdout(renderTable(report, io.color?.stdout ?? false));
+    io.stdout(renderReport(report, { ...styleOf(io), verbose: values.verbose }));
     if (values.json) await writeOutput(values.json, json);
   }
   if (values.csv) await writeOutput(values.csv, renderCsv(report));
@@ -219,6 +228,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
   if (positionals.length !== 1) {
     throw new InputError('inspect takes one package as name@version, e.g. lodash@4.17.21');
   }
+  io.progress?.(`Looking up ${positionals[0] as string}`);
   const result = await inspect({
     spec: positionals[0] as string,
     failOn: parseFailOn(values['fail-on']),
@@ -235,7 +245,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     ...(deps.epssBaseUrl && { epssBaseUrl: deps.epssBaseUrl }),
     ...(deps.http && { http: deps.http }),
     ...(deps.now && { now: deps.now }),
-  });
+  }).finally(() => io.progress?.(undefined));
   const warn = paint(io.color?.stderr ?? false).yellow('warning:');
   for (const w of result.warnings) io.stderr(`${warn} ${clean(w)}\n`);
   const json = `${JSON.stringify(result, null, 2)}\n`;
@@ -243,7 +253,7 @@ async function runInspect(args: readonly string[], io: Io, deps: Deps): Promise<
     io.stdout(json);
     io.stderr(`${inspectSummary(result, io.color?.stderr ?? false)}\n`);
   } else {
-    io.stdout(renderInspection(result, io.color?.stdout ?? false));
+    io.stdout(renderInspection(result, styleOf(io)));
     if (values.json) await writeOutput(values.json, json);
   }
   return result.failed ? EXIT.fail : EXIT.pass;
@@ -261,6 +271,10 @@ function cacheDirOf(option: string | undefined, io: Io, deps: Deps): string {
     );
   }
   return dir;
+}
+
+function styleOf(io: Io): Style {
+  return { color: io.color?.stdout ?? false, ...(io.width !== undefined && { width: io.width }) };
 }
 
 function parseCooldown(value: string): number {

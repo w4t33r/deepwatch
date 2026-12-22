@@ -75,6 +75,8 @@ export interface RegistryFacts {
 }
 
 export interface RegistryOptions {
+  /** Called after each package, for a progress line. */
+  onChecked?: (done: number, total: number) => void;
   cacheDir: string;
   now: Date;
   /** Versions younger than this get an exact publish time. Default 72. */
@@ -149,8 +151,10 @@ export async function checkRegistry(
   const isFresh = (f: RegistryFacts) => uploadAge(f, opts.now) < cooldownMs;
   const note = (kind: string, id: string) => problems.set(kind, [...(problems.get(kind) ?? []), id]);
 
+  const wanted = pkgs.filter((p) => p.source === 'registry');
+  let done = 0;
   await mapLimit(
-    pkgs.filter((p) => p.source === 'registry'),
+    wanted,
     opts.concurrency ?? 16,
     async (pkg) => {
       const id = `${pkg.name}@${pkg.version}`;
@@ -183,6 +187,8 @@ export async function checkRegistry(
           return note(`registry answered HTTP ${err.status}`, id);
         }
         throw err;
+      } finally {
+        opts.onChecked?.(++done, wanted.length);
       }
     },
   );

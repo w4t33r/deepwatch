@@ -15,6 +15,15 @@ export const ACTION_LABELS: Record<ActionKind, string> = {
   advisory: 'VULNERABLE',
 };
 
+/** What each kind means, for a reader who has not seen the README. */
+export const ACTION_MEANING: Record<ActionKind, string> = {
+  malware: 'known malicious code, or a version npm removed',
+  tampered: 'the lockfile fetches something the project did not ask for',
+  hijack: 'looks like a takeover, no advisory confirms it yet',
+  kev: 'a vulnerability attackers already use',
+  advisory: 'known vulnerabilities',
+};
+
 /** What to do about one failing package. Every string is safe to print. */
 export interface Action {
   kind: ActionKind;
@@ -28,6 +37,10 @@ export interface Action {
   why: string[];
   /** What to do, in order. Commands quote what came from outside. */
   steps: string[];
+  /** The commands some steps end with, to show them on a line of their own. */
+  commands: string[];
+  /** What it is about, without the parts the allowlist accepts. */
+  finding: Finding;
 }
 
 const ORDER: readonly ActionKind[] = ['malware', 'tampered', 'hijack', 'kev', 'advisory'];
@@ -70,6 +83,8 @@ export function actionFor(finding: Finding, lockfile: string): Action {
     pkg: clean(`${id}${f.dev ? ' (dev)' : ''}`, 80),
     at: clean(f.paths[0] ?? '-', 120),
     ...(via !== undefined && { via }),
+    commands: [] as string[],
+    finding: f,
   };
   /** For a transitive package: how to get the fix in through what pulls it in. */
   const forceFix = (fix: string, note = '') =>
@@ -96,29 +111,32 @@ export function actionFor(finding: Finding, lockfile: string): Action {
       const signals = f.signals.filter(isLockfileSignal);
       const url = signals.find((s) => s.url !== undefined)?.url;
       const search = url !== undefined && SAFE_URL.test(url) ? `-S ${shellQuote(url)} ` : '';
+      const log = `git log -p ${search}-- ${shellQuote(lockfile)}`;
       return {
         ...base,
+        commands: [log],
         why: signals.map((s) => clean(s.text)),
         steps: [
           'Do not install from this lockfile: the entry fetches something the project did not ask for.',
-          `Find the change: git log -p ${search}-- ${shellQuote(lockfile)}`,
+          `Find the change: ${log}`,
           'Then regenerate the lockfile from package.json and review the diff.',
         ],
       };
     }
     case 'hijack': {
       const prev = f.previous;
+      const diff = prev && `npm diff ${shellQuote(`--diff=${f.name}@${prev}`)} ${shellQuote(`--diff=${id}`)}`;
+      const look = `deepwatch inspect ${shellQuote(id)}`;
       return {
         ...base,
+        commands: [...(diff ? [diff] : []), look],
         why: registrySignals.map((s) => clean(s.text)),
         steps: [
           prev
             ? `Hold it back: pin ${clean(prev, 40)} (npm overrides, Yarn resolutions, pnpm.overrides) until it is checked.`
             : 'Hold it back to the version before it until it is checked.',
-          ...(prev
-            ? [`See what changed: npm diff ${shellQuote(`--diff=${f.name}@${prev}`)} ${shellQuote(`--diff=${id}`)}`]
-            : []),
-          `Look into it: deepwatch inspect ${shellQuote(id)}`,
+          ...(diff ? [`See what changed: ${diff}`] : []),
+          `Look into it: ${look}`,
           ...(registrySignals.some((s) => s.code === 'new-install-script')
             ? ['If it was installed, its install script ran: rotate the tokens and keys it could read.']
             : []),

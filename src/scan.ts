@@ -39,6 +39,8 @@ export interface ScanOptions {
   epssBaseUrl?: string;
   http?: HttpOptions;
   now?: () => Date;
+  /** Told what the scan is doing, for a progress line. */
+  onProgress?: (text: string) => void;
 }
 
 export interface Report {
@@ -116,12 +118,16 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   const cooldownHours = opts.cooldownHours ?? 72;
   const osvOptions = { ...(opts.osvUrl && { baseUrl: opts.osvUrl }), ...(opts.http && { http: opts.http }) };
+  const step = opts.onProgress ?? (() => {});
+  step(`Looking up ${registry.length} packages`);
   const [osv, facts, confusion] = await Promise.all([
     queryOsv(registry, osvOptions),
     checkRegistry(registry.filter(trusted), {
       cacheDir: opts.cacheDir,
       now: now(),
       cooldownHours,
+      onChecked: (done, total) =>
+        step(done < total ? `Checking releases on the registry: ${done} of ${total}` : 'Waiting for advisories (OSV)'),
       ...(opts.http && { http: opts.http }),
     }),
     checkConfusion(registry.filter(trusted), {
@@ -156,6 +162,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
 
   let contentChecked = 0;
   if (opts.content !== false && targets.length > 0) {
+    step(`Reading ${targets.length} suspicious tarball(s)`);
     // The most suspicious first, so a limit leaves out the least.
     targets.sort((a, b) => b.points - a.points || (a.pkg.name < b.pkg.name ? -1 : 1));
     const contents = await checkContents(targets, { cacheDir: opts.cacheDir, ...(opts.http && { http: opts.http }) });
@@ -167,6 +174,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const cves = new Set([...osv.advisories.values()].flatMap((a) => a.cves));
   let intel: Intel | undefined;
   if (cves.size > 0) {
+    step('Loading exploit data (CISA KEV, EPSS)');
     intel = await loadIntel(cves, {
       cacheDir: opts.cacheDir,
       ...(opts.offline && { offline: true }),

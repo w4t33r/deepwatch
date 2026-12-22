@@ -1,0 +1,29 @@
+name: Missed attack
+description: A malicious or hijacked release that deepwatch lets through
+title: 'Missed: '
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach the package or paste its payload. A name, a version and a link to a public analysis are enough.
+        If nobody has reported the package yet, report it to npm first, and then to [OSV](https://github.com/ossf/malicious-packages).
+  - type: input
+    id: package
+    attributes:
+      label: Package and version
+      placeholder: name@1.2.3
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Public analysis or advisory
+      placeholder: https://
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How does it work, and what could have given it away?
+      description: For example a new install script, a new publisher, or a changed file

@@ -7,6 +7,12 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Fixed
+
+- A scan no longer ends with exit code 2 when npm serves a broken provenance attestation, as
+  it does for chart.js 4.6.2 (`OK` instead of JSON). A warning says that the provenance of
+  that package was not compared.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

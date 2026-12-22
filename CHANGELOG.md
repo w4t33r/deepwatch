@@ -8,6 +8,8 @@ marked **Breaking** here, so pin an exact version.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-22
+
 ### Added
 
 - `--sarif <file>`: the findings as SARIF 2.1.0 for GitHub code scanning, one alert per
@@ -26,7 +28,6 @@ marked **Breaking** here, so pin an exact version.
   deletes its own file, counts for `install-capability-added` (+40).
 - `risky-install-script` (+30) also covers a hook that runs or installs a package that is
   not in the lockfile (`npx`, `pnpm dlx`, `bunx`, `npm install <name>`).
-
 - `runtime-capability-added` (+30, two kinds or more +50): code that runs when the package is
   loaded starts doing what malware does, such as running decoded code, reading tokens or
   sending requests to a new domain. npm 12 does not run install scripts by default, and

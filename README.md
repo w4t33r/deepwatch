@@ -19,7 +19,7 @@ tarball, to read what it contains; nothing in it is run or written to disk.
 Requires Node.js 24 or newer. No runtime dependencies, no install scripts.
 
 ```sh
-npx deepwatch-cli@0.4.0 scan          # run once, without installing
+npx deepwatch-cli@0.4.1 scan          # run once, without installing
 npm install -g deepwatch-cli          # or install the `deepwatch` command
 ```
 
@@ -27,7 +27,7 @@ The npm package is `deepwatch-cli` (npm refuses the bare name `deepwatch` as too
 to an existing package); it installs the command `deepwatch` (and the alias
 `deepwatch-cli`, so `npx deepwatch-cli` works).
 
-Pin the exact version in CI (`deepwatch-cli@0.4.0`, not `@latest`): a scanner
+Pin the exact version in CI (`deepwatch-cli@0.4.1`, not `@latest`): a scanner
 for hijacked packages should not itself be pulled in at whatever version is newest.
 
 ## Usage
@@ -42,7 +42,7 @@ deepwatch --version
 ```
 
 ```
-deepwatch 0.5.0  package-lock.json
+deepwatch 0.4.1  package-lock.json
 
   ✔ Lockfile    6 packages, no sign of tampering
   ✖ Advisories  4 packages with known problems: 2 with malware
@@ -456,8 +456,8 @@ to the private registry in `.npmrc` closes that gap. These findings alone do not
 Run deepwatch before installing dependencies, and keep the KEV/EPSS cache between runs:
 
 ```sh
-npx deepwatch-cli@0.4.0 update                       # once a day, or when the cache is empty
-npx deepwatch-cli@0.4.0 scan --offline --json report.json   # finds the lockfile
+npx deepwatch-cli@0.4.1 update                       # once a day, or when the cache is empty
+npx deepwatch-cli@0.4.1 scan --offline --json report.json   # finds the lockfile
 npm ci                                           # only runs if the scan passed
 ```
 
@@ -473,7 +473,7 @@ In GitHub Actions:
     path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
-- run: npx deepwatch-cli@0.4.0 scan --json report.json
+- run: npx deepwatch-cli@0.4.1 scan --json report.json
 - run: npm ci
 ```
 
@@ -506,7 +506,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v7
-  - run: npx deepwatch-cli@0.4.0 scan --sarif deepwatch.sarif
+  - run: npx deepwatch-cli@0.4.1 scan --sarif deepwatch.sarif
   - uses: github/codeql-action/upload-sarif@v4
     if: always() && hashFiles('deepwatch.sarif') != ''
     with:
@@ -549,17 +549,17 @@ Versions follow [semver](https://semver.org/); changes are listed in
 version. The JSON report records the `version` that produced it.
 
 To release, open a pull request that sets the version and gives the changes their
-section in `CHANGELOG.md` (rename `[Unreleased]` to `[0.4.0] - <date>` and start a new
+section in `CHANGELOG.md` (rename `[Unreleased]` to `[0.4.1] - <date>` and start a new
 empty `[Unreleased]`):
 
 ```sh
-npm version 0.4.0 --no-git-tag-version   # set the version in package.json and the lockfile
-git commit -am "chore: release 0.4.0"     # merge it to main through a pull request
+npm version 0.4.1 --no-git-tag-version   # set the version in package.json and the lockfile
+git commit -am "chore: release 0.4.1"     # merge it to main through a pull request
 ```
 
 When it is merged, the Release workflow sees a version that is not on npm yet: it runs
 the checks, builds, publishes with npm trusted publishing (no npm token is stored
-anywhere), then tags `v0.4.0` and creates a GitHub release from the CHANGELOG section.
+anywhere), then tags `v0.4.1` and creates a GitHub release from the CHANGELOG section.
 A push to main that leaves the version alone publishes nothing. CI fails a pull request
 whose version has no CHANGELOG section.
 

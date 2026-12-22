@@ -3,7 +3,7 @@
 All notable changes to deepwatch. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change
-the score, the report format or exit-code policies; a patch version does not.
+the hijack points, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
@@ -45,11 +45,19 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Changed
 
+- **Breaking:** vulnerabilities are rated by CVSS, EPSS and CISA KEV, side by side, instead of
+  a 0-100 score of our own that summed them. `--fail-on <1-100>` is gone (exit code `2`, so
+  that no pipeline passes by mistake): use `--fail-on cvss:7` or `--fail-on epss:0.1`, which
+  also fail on what `suspect` does. The other policies decide as before.
+- **Breaking:** the JSON report has `cvss` and `epss` for a finding, and `cvss` (score, version,
+  vector) for an advisory, in place of `score` and `reasons`. The CSV has `max_cvss`, and no
+  `score` and `reasons`. `hijackScore` and the signals keep their points.
+- A dev-only package no longer counts half: it is marked, and its ratings are shown as they are.
+- SARIF `security-severity` of an advisory is its CVSS score; one in CISA KEV is tagged `cisa-kev`.
 - The output of `scan` is easier to follow: what was checked, what does not block, what does
   (grouped by kind, with shared advice given once and commands on their own line), and the
   verdict in one sentence with the rule it follows. It fits the terminal, and a line on
-  stderr shows progress there. `--verbose` lists every finding and the points behind each
-  score. JSON, CSV and exit codes are unchanged.
+  stderr shows progress there. `--verbose` lists every finding with its advisories and signals.
 - Code hidden from a reader counts as obfuscated (`obfuscated-code`, +30): code that
   follows 150 or more spaces on its line (after nothing but indentation, only a long line), as in the @react-native-aria takeover of June
   2025, and data in runs of invisible Unicode characters, as in @aifabrix/miso-client

@@ -12,7 +12,7 @@ tarball, to read what it contains; nothing in it is run or written to disk.
 
 > Status: early work (0.x). Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
 > CISA KEV, EPSS with a 30-day trend, registry hijack signals, a content check of
-> suspicious tarballs, lockfile tampering checks, an explainable score, table/JSON/CSV output and CI exit codes. An allowlist is next.
+> suspicious tarballs, lockfile tampering checks, CVSS ratings, an allowlist, text/JSON/CSV/SARIF output and CI exit codes.
 
 ## Install
 
@@ -35,7 +35,7 @@ for hijacked packages should not itself be pulled in at whatever version is newe
 ```sh
 deepwatch scan                          # the lockfile in the current folder
 deepwatch scan path/to/pnpm-lock.yaml --json report.json --csv report.csv
-deepwatch scan --fail-on 40             # fail on any score >= 40
+deepwatch scan --fail-on cvss:7         # also fail on vulnerabilities with CVSS 7 or more
 deepwatch inspect ua-parser-js@0.7.29   # look into one package version
 deepwatch update                        # refresh the KEV/EPSS cache
 deepwatch --version
@@ -49,21 +49,20 @@ deepwatch 0.5.0  package-lock.json
   ✖ Registry    2 packages with something unusual: 2 removed by npm
   ! Not checked 1 package from git, files or URLs (see the warning)
 
-Does not block  2 packages, highest score first
-   21  lodash@4.17.20  4 vulnerabilities, worst HIGH, likely to be exploited (EPSS top 2.4%), fixed
-                       in 4.18.0
-   21  minimist@1.2.5  CRITICAL vulnerability, likely to be exploited (EPSS top 7.9%), fixed in 1.2.6
+Does not block  2 packages, most serious first
+  minimist@1.2.5  vulnerability, CVSS 9.8 CRITICAL, EPSS 4.6%, fixed in 1.2.6
+  lodash@4.17.20  4 vulnerabilities, up to CVSS 8.1 HIGH and EPSS 21%, fixed in 4.18.0
 
 ✖ MALWARE  2 packages: known malicious code, or a version npm removed
 
-  flatmap-stream@0.1.1 (dev)  score 100
+  flatmap-stream@0.1.1 (dev)
     where  package-lock.json:16, comes in through event-stream@3.3.6
-    why    GHSA-9x64-5r7x-2q53 (CRITICAL): Malicious Package in flatmap-stream,
+    why    GHSA-9x64-5r7x-2q53: Malicious Package in flatmap-stream,
            https://osv.dev/vulnerability/GHSA-9x64-5r7x-2q53
            version removed from the npm registry
     do     Do not install it. Remove it: upgrade or drop event-stream@3.3.6, which pulls it in.
 
-  ua-parser-js@0.7.29  score 100
+  ua-parser-js@0.7.29
     ...
 
   For all 2
@@ -77,10 +76,11 @@ Does not block  2 packages, highest score first
 It reads from top to bottom, and the end is what stays on screen: what was checked, what
 does not block, what does (the most serious kind last), and the verdict.
 
-`Does not block` has one row per package: the score, and what is known about it. `fixed in`
+`Does not block` has one row per package: what is known about it (see
+[Vulnerability ratings](#vulnerability-ratings) and [Hijack signals](#hijack-signals)). `fixed in`
 is one version that closes every advisory of the package. Without `--verbose` it stops
 after 15 rows and says how many are left; accepted risk is always shown. `--verbose` also
-lists the points behind every score, as the JSON and CSV reports do. Packages from git,
+lists every advisory with its rating and the points of every signal. Packages from git,
 local files or plain URLs are not checked for advisories (an advisory for a registry name
 does not apply to them) and are listed in a warning; a plain URL that the project did not
 ask for is a [lockfile problem](#lockfile-checks).
@@ -125,12 +125,12 @@ with exit code `2` rather than risk a package going unread.
 
 | Option | Meaning |
 | --- | --- |
-| `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or a score `1`-`100` |
+| `--fail-on <policy>` | `suspect` (default: malware, KEV, or hijack signals worth 50+), `kev`, `malware`, `none`, or `suspect` plus a limit for vulnerabilities: `cvss:7` (CVSS 7 or more), `epss:0.1` (EPSS 10% or more) |
 | `--cooldown <hours>` | a release younger than this counts as fresh, default `72` |
 | `--no-github` | no annotations and no step summary in GitHub Actions (`--github`: annotations elsewhere) |
 | `--registry <url>` | a registry that lockfile URLs may point to, besides npmjs and the `.npmrc` settings; repeatable |
 | `--allowlist <file>` | accepted risk: listed findings do not fail the scan until a date (see [Accepted risk](#accepted-risk)) |
-| `--verbose` | list every finding, with the points behind its score |
+| `--verbose` | list every finding, with its advisories and signals |
 | `--json <file>` | full report; `-` prints it to stdout |
 | `--csv <file>` | one row per flagged package |
 | `--sarif <file>` | findings for GitHub code scanning (see [Code scanning](#code-scanning)) |
@@ -142,26 +142,32 @@ with exit code `2` rather than risk a package going unread.
 Exit codes: `0` pass, `1` at least one finding meets `--fail-on`, `2` error (bad
 input, a service down, bad arguments): no verdict, never a silent pass.
 
-## Score
+## Vulnerability ratings
 
-Each advisory gets 0-100 points; a package takes its highest advisory. Every point
-is listed by `--verbose` and in the JSON report.
+A known vulnerability is rated by three public sources, shown side by side and never
+summed into a number of our own, because they answer different questions:
 
-| Signal | Points |
-| --- | --- |
-| Malware (`MAL-` advisory or CWE-506) | 100, nothing else counts |
-| In CISA KEV | +50 |
-| KEV: used in ransomware campaigns | +10 |
-| EPSS score | EPSS x 30 (0-30) |
-| EPSS rose by 0.05 or more in 30 days | +5 |
-| GHSA severity | CRITICAL +20, HIGH +15, MODERATE +8, LOW +3 |
-| Dev-only package (not malware, not KEV) | minus half |
+| Source | Question | Shown as |
+| --- | --- | --- |
+| [CVSS](https://www.first.org/cvss/) (FIRST) | How bad is it if someone uses it? | `CVSS 7.5 HIGH`: 0-10, with the rating the standard gives it (LOW from 0.1, MEDIUM from 4, HIGH from 7, CRITICAL from 9) |
+| [EPSS](https://www.first.org/epss/) (FIRST) | How likely is it to be exploited in the next 30 days? | `EPSS 0.12%`, with `up from ...` when it rose by 5 percentage points or more in 30 days |
+| [KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) (CISA) | Do attackers already use it? | `in CISA KEV since ...` |
 
-Missing data is shown as "no data" and adds nothing; it is never read as "low risk".
-Malware in a dev dependency keeps 100: `npm ci` installs dev dependencies in CI and
-runs their install scripts there. A KEV vulnerability in a dev dependency keeps all
-its points too: it is exploited in the wild, and dev tools run on developer machines
-and CI runners. A remote code execution in a dev server, for example, is a dev-time risk.
+The CVSS score is computed from the advisory's vector: the base score for 3.0 and 3.1, and
+for 4.0 with its threat metric, as GitHub does. With both, 4.0 counts. A package shows the
+highest CVSS and the highest EPSS of its advisories, which may come from different ones;
+`--verbose` and the JSON report list each advisory.
+
+Findings are ordered by malware, KEV, hijack score, CVSS and then EPSS. By default only
+malware, KEV and likely takeovers fail a scan. To fail on more, pick one limit:
+`--fail-on cvss:7` or `--fail-on epss:0.1` (a probability of 10%). Both also fail on
+everything the default does. A dev-only package is marked `(dev)` and treated like any
+other: `npm ci` installs it in CI, and dev tools run on developer machines.
+
+Missing data is shown as missing, never as low risk. Without a CVSS vector, `cvss:` uses
+the lowest score that GitHub's level stands for (HIGH is 7). An advisory that a limit has
+no number for is named in a warning. Malware (a `MAL-` advisory or CWE-506) has no rating
+and always fails, except with `--fail-on none`.
 
 ## Hijack signals
 
@@ -192,8 +198,9 @@ telling when each one came out takes the full packument, which is only read with
 | Installs a command named like one that scripts expect from the system or the package manager (`node`, `npm`, `git`, `curl`, ...): `node_modules/.bin` comes first in the PATH of `npm run`, so its file runs instead | +60 |
 | The package itself first appeared less than 30 days before this version (within the cooldown; then a burst does not count) | +15 |
 
-The signals add up to a hijack score, capped at 100; a package's score is the higher
-of its advisory score and its hijack score. `--fail-on suspect` fails from 50: a
+The signals add up to a hijack score, capped at 100. No public standard rates how much a
+release looks like a takeover, so these points are a heuristic of deepwatch: they are not
+comparable to CVSS, and each one is listed. `--fail-on suspect` fails from 50: a
 removal, or two signals together such as a fresh release with a new install script,
 or a new dependency from a new publisher (event-stream 3.3.6 added flatmap-stream).
 A fresh release alone (20) is reported but does not fail, nor does a fresh burst (35).
@@ -313,7 +320,7 @@ or signal codes from the JSON report, so anything new about the same version sti
 `"url"`, exactly as the report gives it: the entry must not cover the next URL someone
 puts there.
 
-What is allowed stays in the report, with its score, reason and date; only the verdict and
+What is allowed stays in the report, with its rating, reason and date; only the verdict and
 the advice leave it out. An entry that has expired or matches nothing is a warning,
 and a mistake in the file stops the scan with exit code `2`. Malware and versions that npm
 removed cannot be allowed.
@@ -338,7 +345,7 @@ Registry
   nearby        5 other version(s) within 24 h: 0.8.0 (2021-10-22 12:16 UTC), 1.0.0 (2021-10-22 12:16 UTC), ...
 
 Advisories
-  GHSA-pjwm-rvh2-c87w (HIGH) MALWARE, score 100: Embedded malware in ua-parser-js
+  GHSA-pjwm-rvh2-c87w MALWARE: Embedded malware in ua-parser-js
   ...
 ```
 
@@ -347,9 +354,9 @@ versions published within 24 hours (a takeover often publishes several at once),
 and file count against the previous version, install scripts in full, dependencies
 added, removed or with a new range, the provenance repository and workflow of both
 versions, whether the publisher is a new npm account (the name is not shown), and any
-deprecation. Then the OSV advisories, the score and, if it fails, what to do.
+deprecation. Then the OSV advisories with their ratings, the hijack score and, if it fails, what to do.
 
-Unlike a scan, these registry facts have no age limits, but the score and the exit code
+Unlike a scan, these registry facts have no age limits, but the hijack score and the exit code
 are the ones a scan would give, typosquatting and dependency confusion included (the
 latter with `--registry <url>` or a `--lockfile` that names the private registry):
 `inspect` exits `1` when the version meets `--fail-on`. With `--lockfile <file>` it also
@@ -536,7 +543,7 @@ at all.
 ## Versions and releases
 
 Versions follow [semver](https://semver.org/); changes are listed in
-[CHANGELOG.md](CHANGELOG.md). Before 1.0.0, a minor version may change the score,
+[CHANGELOG.md](CHANGELOG.md). Before 1.0.0, a minor version may change the hijack points,
 the report format or the `--fail-on` policies; a patch version does not. The JSON
 report records the `version` that produced it.
 

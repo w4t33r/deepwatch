@@ -1,0 +1,26 @@
+name: False alarm
+description: deepwatch blocks or flags a release that is fine
+title: 'False alarm: '
+labels: [bug]
+body:
+  - type: input
+    id: package
+    attributes:
+      label: Package and version
+      placeholder: name@1.2.3
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of `deepwatch inspect name@1.2.3`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is the release fine?
+      description: A link to the change, the release notes or a statement by the maintainers
+    validations:
+      required: true

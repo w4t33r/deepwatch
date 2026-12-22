@@ -1,5 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
+import { binCommands } from './bin.ts';
 import { PackageCollector, type DepGraphData, type LockfileData } from './collect.ts';
 import { isGitSpec, realName, splitNameSpec } from './spec.ts';
 import { parseYaml, type YamlValue } from './yaml.ts';
@@ -181,6 +182,7 @@ function parseBerry(text: string): LockfileData {
       out.specsOf(Object.fromEntries(own.map(([n, spec]) => [n, typeof spec === 'string' ? plainTag(spec) : spec])));
       continue;
     }
+    const bin = binCommands(parsed.name, info['bin']);
     out.add({
       name: parsed.name,
       version,
@@ -189,6 +191,7 @@ function parseBerry(text: string): LockfileData {
       dev: false,
       optional: false,
       ...((source === 'remote' || source === 'git') && { resolved: parsed.spec }),
+      ...(bin.length > 0 && { bin }),
     });
   }
   return out.data();

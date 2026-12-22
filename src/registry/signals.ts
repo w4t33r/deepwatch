@@ -1,3 +1,4 @@
+import { binSignal } from '../lockfile/bin.ts';
 import { isBreakingBump } from '../semver.ts';
 import { clean } from '../text.ts';
 import type { Signal } from '../types.ts';
@@ -147,6 +148,9 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
     });
     break;
   }
+
+  const bin = binSignal(current.shadows ?? []);
+  if (bin) signals.push(bin);
 
   const sizeBefore = previous?.unpackedSize;
   const size = current.unpackedSize;

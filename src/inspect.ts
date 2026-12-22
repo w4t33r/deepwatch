@@ -10,6 +10,7 @@ import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
 import { splitNameSpec } from './lockfile/spec.ts';
+import { binSignal } from './lockfile/bin.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps, normalizeBase } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
 import {
@@ -17,6 +18,7 @@ import {
   lookup,
   nearbyVersions,
   packageExists,
+  shadowsOf,
   type PackageDocs,
   type ProvenanceSource,
   type RegistryFacts,
@@ -194,13 +196,16 @@ export async function inspect(opts: InspectOptions): Promise<Inspection> {
   // A name the registry never had was not removed: no registry signal for it.
   const scanned = facts && status !== 'unknown-package' ? asScanned(facts, now(), cooldownHours) : undefined;
   const registrySignals = scanned ? hijackSignals(scanned, now(), cooldownHours) : [];
+  // At any age, as a scan does from the lockfile.
+  const bin = binSignal(shadowsOf(name, found.docs?.versions[version]));
   // A scan checks the names the project chose: here the one asked about, unless the
   // lockfile says it only came in through another package.
   const squat = lock?.pkg && !lock.direct.has(name) ? undefined : typosquatSignal(name);
   const signals: Signal[] = [
     ...(lock?.signals ?? []),
+    ...(bin ? [bin] : []),
     ...(confusion.signals.get(id) ?? []),
-    ...registrySignals,
+    ...registrySignals.filter((s) => s.code !== 'bin-shadows-command'),
     ...(squat ? [squat] : []),
   ];
   // The same rule as a scan, so the verdict stays the same; a tampered lockfile URL is never fetched.

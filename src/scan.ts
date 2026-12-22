@@ -7,6 +7,7 @@ import type { HttpOptions } from './http.ts';
 import { applyAllowlist, type AllowEntry } from './allowlist.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
+import { binSignal, shadowedCommands } from './lockfile/bin.ts';
 import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
@@ -98,6 +99,14 @@ export async function scan(opts: ScanOptions): Promise<Report> {
         'pass --registry <url> or set registry in the .npmrc next to the lockfile',
     );
   }
+  // Offline, and for versions of any age. pnpm and Yarn 1 do not record the commands:
+  // there the registry tells, for recent versions (signals.ts).
+  for (const e of parsed.entries) {
+    const signal = binSignal(shadowedCommands(e.name, e.bin ?? []));
+    const id = `${e.name}@${e.version}`;
+    const known = signals.get(id) ?? [];
+    if (signal && !known.some((s) => s.code === signal.code)) signals.set(id, [...known, signal]);
+  }
   // A URL that is not what it should be is not fetched, not even for a HEAD request.
   const untrusted = new Set([...signals].filter(([, list]) => list.some(isUrlSignal)).map(([id]) => id));
   const trusted = (p: { name: string; version: string }) => !untrusted.has(`${p.name}@${p.version}`);
@@ -141,7 +150,10 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const targets: Array<ContentTarget & { points: number }> = [];
   for (const [id, f] of facts.facts) {
     const found: Signal[] = hijackSignals(f, now(), cooldownHours);
-    if (found.length > 0) signals.set(id, [...(signals.get(id) ?? []), ...found]);
+    // The lockfile may have told already that it installs a command over a known one.
+    const known = signals.get(id) ?? [];
+    const fresh = found.filter((s) => s.code !== 'bin-shadows-command' || !known.some((k) => k.code === s.code));
+    if (fresh.length > 0) signals.set(id, [...known, ...fresh]);
     const pkg = byId.get(id);
     if (pkg && wantsContentCheck(f, found)) {
       targets.push({ pkg, tarball: tarballUrl(pkg), facts: f, points: found.reduce((n, s) => n + s.points, 0) });

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { InputError, ServiceError } from '../errors.ts';
 import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
+import { binCommands, shadowedCommands } from '../lockfile/bin.ts';
 import { isRemoteSpec } from '../lockfile/spec.ts';
 import { mapLimit } from '../pool.ts';
 import { compareVersions } from '../semver.ts';
@@ -21,6 +22,8 @@ export interface VersionFacts {
   dependencies?: string[];
   /** Those of them that come from git or a URL instead of the registry. */
   remoteDependencies?: string[];
+  /** Commands it installs over ones it has no claim to, e.g. `node` (see lockfile/bin.ts). */
+  shadows?: string[];
   /** Where the provenance says it was built. Read only when both versions have provenance. */
   provenanceSource?: ProvenanceSource;
 }
@@ -109,8 +112,8 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 6: dependencies from outside the registry, and the branch and event of a build. */
-const CACHE_VERSION = 6;
+/** 7: remote dependencies, the branch and event of a build, and commands over known ones. */
+const CACHE_VERSION = 7;
 /** A cached version is asked for again after this long: npm may have removed it since. */
 const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
@@ -311,6 +314,8 @@ export async function lookup(
   const docs: PackageDocs = { versions, scripts: {} };
   const current = versionFacts(pkg.version, versions[pkg.version]);
   if (!current) return { facts: onNpmjs ? { ...facts, removed: true } : 'not-found', ...(deep && { docs }) };
+  const shadows = shadowsOf(pkg.name, versions[pkg.version]);
+  if (shadows.length > 0) current.shadows = shadows;
   facts.current = current;
 
   // Within the cooldown: the exact publish time, and what the package was before the attack.
@@ -666,6 +671,11 @@ function versionFacts(version: string, raw: unknown): VersionFacts | undefined {
   );
   if (remote.length > 0) facts.remoteDependencies = [...new Set(remote)].sort();
   return facts;
+}
+
+/** Commands that a version document (packument entry or manifest) installs over known ones. */
+export function shadowsOf(name: string, raw: unknown): string[] {
+  return isObject(raw) ? shadowedCommands(name, binCommands(name, raw['bin'])) : [];
 }
 
 /** Whether the lockfile recorded where the tarball comes from, rather than us assuming npmjs. */

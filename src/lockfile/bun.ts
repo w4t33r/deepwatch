@@ -1,5 +1,6 @@
 import { InputError } from '../errors.ts';
 import type { LockedPackage, PackageSource } from '../types.ts';
+import { binCommands } from './bin.ts';
 import { PackageCollector, type LockfileData } from './collect.ts';
 import { classify } from './graph.ts';
 import { isGitSpec, splitNameSpec } from './spec.ts';
@@ -103,6 +104,7 @@ export function readBunLockfile(text: string): LockfileData {
     const r = reach.get(key) ?? { dev: false, optional: false };
     const registry = typeof tuple[1] === 'string' ? tuple[1] : '';
     const integrity = typeof tuple[3] === 'string' ? tuple[3] : undefined;
+    const bin = binCommands(id.name, tupleInfo(tuple)['bin']);
     out.add({
       name: id.name,
       version: kind === 'registry' ? id.spec : (versionFromInfo(tuple) ?? id.spec),
@@ -113,6 +115,7 @@ export function readBunLockfile(text: string): LockfileData {
       ...(kind === 'registry' && registry.endsWith('.tgz') && { resolved: registry }),
       ...(kind !== 'registry' && { resolved: id.spec }),
       ...(integrity && { integrity }),
+      ...(bin.length > 0 && { bin }),
     });
   }
   return out.data();

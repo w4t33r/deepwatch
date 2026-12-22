@@ -2,7 +2,11 @@
 
 Bug reports, false alarms, missed attacks and pull requests are all welcome. For anything
 bigger than a small fix, open an issue first, so that you do not build something that does not
-fit. Security problems go through [SECURITY.md](SECURITY.md), not a public issue.
+fit. Security problems go through [SECURITY.md](SECURITY.md), not a public issue. Everyone here
+follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+New here? Look at the issues labeled
+[good first issue](https://github.com/w4t33r/deepwatch-cli/labels/good%20first%20issue).
 
 ## Set up
 

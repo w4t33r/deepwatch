@@ -18,6 +18,8 @@ export type SignalCode =
   | 'install-capability-added'
   | 'obfuscated-code'
   | 'risky-build-file'
+  | 'runtime-capability-added'
+  | 'disguised-file'
   | 'new-binary'
   | 'content-integrity-mismatch'
   | 'public-name-clash'

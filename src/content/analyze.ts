@@ -1,6 +1,7 @@
 import { clean } from '../text.ts';
 import type { Signal } from '../types.ts';
 import { executableKind, installCode, readManifest, readText, type Contents, type Source } from './install-code.ts';
+import { disguisedFiles, runtimeHits, type RuntimeKind } from './runtime.ts';
 
 /**
  * What a package's files do, read as text and never run. The checks compare a version
@@ -13,6 +14,10 @@ export const CONTENT_POINTS = {
   manifestMismatch: 50,
   capabilityAdded: 40,
   riskyBuildFile: 40,
+  runtimeCapability: 30,
+  /** Two kinds or more at once: enough without the release being fresh. */
+  runtimeCapabilities: 50,
+  disguisedFile: 30,
   obfuscated: 30,
   newBinary: 25,
 } as const;
@@ -78,6 +83,14 @@ const INVISIBLE_RUN = new RegExp(`(?<!${INVISIBLE_CLASS})${INVISIBLE_CLASS}{16}`
 
 /** Capabilities install-time code has no business gaining, each on its own. */
 const SERIOUS: ReadonlySet<Capability> = new Set(['secrets', 'decode-eval', 'editor-hook', 'self-delete']);
+
+/** The same fact in install-time and in import-time code counts once. */
+const SAME_AS: Partial<Record<RuntimeKind, Capability>> = {
+  'decoded-code': 'decode-eval',
+  secrets: 'secrets',
+  'editor-hook': 'editor-hook',
+  'self-delete': 'self-delete',
+};
 
 const JS = /\.(?:c|m)?js$/;
 
@@ -147,6 +160,26 @@ export function analyzeContents(
     });
   }
 
+  const hits = runtimeHits(current, previous).filter((h) => !serious.includes(SAME_AS[h.kind] as Capability));
+  if (hits.length > 0) {
+    signals.push({
+      code: 'runtime-capability-added',
+      text:
+        `code in the package now ${hits.slice(0, 3).map((h) => `${h.label} (${where(evidence(h.file, h.text, h.index))})`).join(', ')}` +
+        `${hits.length > 3 ? ` and ${hits.length - 3} more` : ''}${previous ? `; ${clean(previous.version, 40)} did not` : ', in a first release'}`,
+      points: hits.length > 1 ? CONTENT_POINTS.runtimeCapabilities : CONTENT_POINTS.runtimeCapability,
+    });
+  }
+
+  const disguised = disguisedFiles(current, previous);
+  if (disguised.length > 0) {
+    signals.push({
+      code: 'disguised-file',
+      text: `not the source it is named as: ${disguised.slice(0, 3).map((d) => `${clean(d.file, 80)} is ${d.why}`).join(', ')}`,
+      points: CONTENT_POINTS.disguisedFile,
+    });
+  }
+
   const obfuscated = obfuscatedFiles(current, previous);
   if (obfuscated.length > 0) {
     signals.push({
@@ -158,7 +191,7 @@ export function analyzeContents(
 
   if (previous) {
     const binaries = [...current.files]
-      .filter(([path, data]) => executableKind(data) && !executableKind(previous.files.get(path)))
+      .filter(([path, data]) => !JS.test(path) && executableKind(data) && !executableKind(previous.files.get(path)))
       .map(([path, data]) => `${clean(path, 80)} (${executableKind(data)})`);
     if (binaries.length > 0) {
       const more = binaries.length > 3 ? ` and ${binaries.length - 3} more` : '';

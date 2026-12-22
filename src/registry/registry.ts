@@ -43,8 +43,15 @@ export interface RegistryFacts {
   /** Uploaded before the comparison window: not compared with the previous version. */
   old?: boolean;
   current?: VersionFacts;
-  /** The highest version below the installed one; absent for a first release. */
+  /**
+   * The version to compare with; absent for a first release. Within the cooldown: the
+   * highest version below that came out at least a cooldown earlier, since a takeover often
+   * publishes twice and the second release looks like the first. Otherwise, or when there
+   * is none, the highest version below.
+   */
   previous?: VersionFacts;
+  /** The highest version below, when `previous` is an earlier one. */
+  skipped?: VersionFacts;
   /** Install hooks that the current version adds, e.g. { postinstall: "node setup.js" }. */
   newScripts?: Record<string, string>;
   /** Install hooks whose command looks like a payload (see scripts.ts), new or not. */
@@ -114,8 +121,9 @@ interface Cache {
  *    provenance, dependency names) to compare with the previous version. If an install
  *    hook is new, the single-version document gives its command. If both versions have
  *    provenance, their attestations give the repository and workflow they were built from.
- * 3. Uploads within `cooldownHours`: the full packument for the exact publish time, and
- *    whether this version's publisher published any earlier one.
+ * 3. Uploads within `cooldownHours`: the full packument for the exact publish time, whether
+ *    this version's publisher published any earlier one, and which version to compare with
+ *    (see RegistryFacts.previous).
  *
  * A published version does not change, so results are cached by tarball URL, and the
  * verdict must not depend on the cache:
@@ -191,6 +199,35 @@ function uploadAge(facts: RegistryFacts, now: Date): number {
   return now.getTime() - (facts.uploadedAt ? Date.parse(facts.uploadedAt) : NaN);
 }
 
+/**
+ * A packument's `time` without the versions that came out less than `windowMs` before
+ * `version`: they may be part of the same takeover. All of it when nothing else is left.
+ */
+export function settledTimes(
+  time: Readonly<Record<string, unknown>>,
+  version: string,
+  windowMs: number,
+): Record<string, unknown> {
+  const t0 = Date.parse(String(time[version]));
+  const before = Object.entries(time).filter(
+    ([v, t]) => v !== version && v !== 'created' && v !== 'modified' && Date.parse(String(t)) <= t0 - windowMs,
+  );
+  return before.length === 0 ? time : { ...Object.fromEntries(before), [version]: time[version] };
+}
+
+/** The highest version below `version`; with `time`, only among the versions it lists. */
+function versionBefore(
+  versions: Record<string, unknown>,
+  version: string,
+  time?: Readonly<Record<string, unknown>>,
+): VersionFacts | undefined {
+  const before = Object.keys(versions)
+    .filter((v) => (compareVersions(v, version) ?? 0) < 0 && (time === undefined || Object.hasOwn(time, v)))
+    .sort((a, b) => compareVersions(a, b) ?? 0)
+    .at(-1);
+  return before === undefined ? undefined : versionFacts(before, versions[before]);
+}
+
 /** Whether the registry still serves the tarball, and it is the upload the facts are about. */
 async function isUnchanged(tarball: string, facts: RegistryFacts, opts: RegistryOptions): Promise<boolean> {
   const head = await fetchHead(tarball, opts.http);
@@ -256,12 +293,39 @@ export async function lookup(
   if (!current) return { facts: onNpmjs ? { ...facts, removed: true } : 'not-found', ...(deep && { docs }) };
   facts.current = current;
 
-  const previousVersion = Object.keys(versions)
-    .filter((v) => (compareVersions(v, pkg.version) ?? 0) < 0)
-    .sort((a, b) => compareVersions(a, b) ?? 0)
-    .at(-1);
-  const previous = previousVersion ? versionFacts(previousVersion, versions[previousVersion]) : undefined;
+  // Within the cooldown: the exact publish time, and what the package was before the attack.
+  let settled: Record<string, unknown> | undefined;
+  if (deep || Number.isNaN(uploaded) || opts.now.getTime() - uploaded < cooldownMs) {
+    const full = await fetchJson(
+      `${base}/${encodeName(pkg.name)}`,
+      {},
+      { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http },
+    );
+    docs.full = full;
+    const times = isObject(full) && isObject(full['time']) ? full['time'] : {};
+    const time = times[pkg.version];
+    if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) {
+      facts.publishedAt = time;
+      // A registry that sends no Last-Modified: the publish time gives the version its age.
+      facts.uploadedAt ??= new Date(time).toISOString();
+    }
+    // By age, not by `deep`: inspect must compare with the same version as a scan.
+    if (uploadAge(facts, opts.now) < cooldownMs) settled = settledTimes(times, pkg.version, cooldownMs);
+    if (facts.publishedAt) {
+      const burst = nearbyVersions(times, pkg.version).filter((n) => !n.version.includes('-')).length;
+      if (burst > 0) facts.burst = burst;
+      const dormant = daysSinceLastRelease(settled ?? times, pkg.version);
+      if (dormant !== undefined) facts.dormantDays = dormant;
+    }
+    if (isObject(full) && isFirstByPublisher({ ...full, time: settled ?? times }, pkg.version)) {
+      facts.newPublisher = true;
+    }
+  }
+
+  const last = versionBefore(versions, pkg.version);
+  const previous = (settled && versionBefore(versions, pkg.version, settled)) ?? last;
   if (previous) facts.previous = previous;
+  if (last && last.version !== previous?.version) facts.skipped = last;
 
   // A scan compares sources only when both versions have provenance; inspect shows each.
   if (deep || (previous?.provenance && current.provenance)) {
@@ -290,26 +354,6 @@ export async function lookup(
     docs.scripts.previous = await installHooks(base, pkg.name, previous.version, opts);
   }
 
-  if (deep || Number.isNaN(uploaded) || opts.now.getTime() - uploaded < cooldownMs) {
-    const full = await fetchJson(
-      `${base}/${encodeName(pkg.name)}`,
-      {},
-      { timeoutMs: PACKUMENT_TIMEOUT_MS, ...opts.http },
-    );
-    docs.full = full;
-    const times = isObject(full) && isObject(full['time']) ? full['time'] : {};
-    const time = times[pkg.version];
-    if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) {
-      facts.publishedAt = time;
-      // A registry that sends no Last-Modified: the publish time gives the version its age.
-      facts.uploadedAt ??= new Date(time).toISOString();
-      const burst = nearbyVersions(times, pkg.version).filter((n) => !n.version.includes('-')).length;
-      if (burst > 0) facts.burst = burst;
-      const dormant = daysSinceLastRelease(times, pkg.version);
-      if (dormant !== undefined) facts.dormantDays = dormant;
-    }
-    if (isFirstByPublisher(full, pkg.version)) facts.newPublisher = true;
-  }
   return deep ? { facts, docs } : { facts };
 }
 
@@ -337,13 +381,12 @@ async function removedTimeline(
     throw err;
   }
   const versions = isObject(corgi) && isObject(corgi['versions']) ? corgi['versions'] : {};
-  const time = isObject(full) && isObject(full['time']) ? full['time'][pkg.version] : undefined;
+  const times = isObject(full) && isObject(full['time']) ? full['time'] : {};
+  const time = times[pkg.version];
   if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) facts.publishedAt = time;
-  const previousVersion = Object.keys(versions)
-    .filter((v) => (compareVersions(v, pkg.version) ?? 0) < 0)
-    .sort((a, b) => compareVersions(a, b) ?? 0)
-    .at(-1);
-  const previous = previousVersion ? versionFacts(previousVersion, versions[previousVersion]) : undefined;
+  const previous =
+    versionBefore(versions, pkg.version, settledTimes(times, pkg.version, (opts.cooldownHours ?? 72) * HOUR_MS)) ??
+    versionBefore(versions, pkg.version);
   if (previous) facts.previous = previous;
   return { facts, docs: { versions, full, scripts: {} } };
 }

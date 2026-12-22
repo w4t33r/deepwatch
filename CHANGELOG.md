@@ -9,6 +9,10 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Fixed
 
+- The second release of a takeover was compared with the first, so it showed nothing new
+  and passed, and the advice was to pin the first one. A version within the cooldown is
+  now compared with the last version published at least a cooldown before it, for every
+  signal and for the content check.
 - The registry cache no longer changes a verdict. Signals read while a version was fresh
   (a new publisher, a publish burst) stayed with it for good, and a version that npm
   removed after it was cached was never reported. Versions within the cooldown are now

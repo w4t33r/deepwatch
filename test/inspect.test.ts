@@ -138,7 +138,7 @@ describe('inspect', () => {
   it('shows when a removed version was published, and what else came out with it', async () => {
     const result = await run('lib@1.0.2', registry(3));
     assert.equal(result.registry.status, 'removed');
-    assert.equal(result.registry.previous?.version, '1.0.1');
+    assert.equal(result.registry.previous?.version, '1.0.0', 'not 1.0.1, published half an hour earlier');
     assert.deepEqual(result.registry.nearby.map((n) => n.version), ['1.0.1', '2.0.0']);
     assert.deepEqual(result.finding?.signals.map((s) => s.code), ['removed']);
     assert.equal(result.failed, true);

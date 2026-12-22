@@ -148,7 +148,12 @@ and CI runners. A remote code execution in a dev server, for example, is a dev-t
 
 Advisories only cover what someone has already reported. A package taken over an
 hour ago has none yet, so deepwatch also compares each installed version with the
-version before it on the registry, and looks for what a takeover tends to change:
+version before it on the registry, and looks for what a takeover tends to change.
+A takeover often publishes twice, and the second release looks just like the first. So
+a version within the cooldown is compared with the last one that came out at least a
+cooldown before it (with the version right before, if there is none), and `npm diff` and
+the version to pin name that one too. Past the cooldown it is the version right before:
+telling when each one came out takes the full packument, which is only read within it.
 
 | Signal | Points |
 | --- | --- |

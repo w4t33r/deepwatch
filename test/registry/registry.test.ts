@@ -99,8 +99,8 @@ describe('checkRegistry', () => {
       [
         `HEAD ${NPM}/victim/-/victim-1.0.1.tgz`,
         `GET ${NPM}/victim`,
-        `GET ${NPM}/victim/1.0.1`,
         `GET ${NPM}/victim`,
+        `GET ${NPM}/victim/1.0.1`,
       ],
     );
     assert.match(calls[1]?.accept ?? '', /^application\/vnd\.npm\.install-v1\+json/, 'abbreviated metadata');
@@ -267,6 +267,68 @@ describe('the registry cache', () => {
   });
 });
 
+describe('the version to compare with', () => {
+  const HOUR = 3_600_000;
+  /** A package with these versions: hours since publication, and what the metadata says. */
+  function pack(versions: Record<string, { hours: number; by?: string; hook?: boolean; deps?: string[] }>) {
+    const all = Object.entries(versions);
+    const corgiOf = Object.fromEntries(all.map(([v, x]) => [v, {
+      version: v,
+      hasInstallScript: x.hook === true,
+      dependencies: Object.fromEntries((x.deps ?? []).map((d) => [d, '*'])),
+      dist: {},
+    }]));
+    return fakeFetch((c) => {
+      const v = /-(\d+\.\d+\.\d+)\.tgz$/.exec(c.url)?.[1];
+      if (c.method === 'HEAD') return { headers: { 'last-modified': hoursAgo(versions[v as string]?.hours ?? 0) } };
+      if (c.url !== `${NPM}/lib`) return { body: { scripts: { postinstall: 'node x.js' } } };
+      if (c.accept?.startsWith('application/vnd.npm')) return { body: { versions: corgiOf } };
+      return {
+        body: {
+          versions: Object.fromEntries(all.map(([v, x]) => [v, { _npmUser: { name: x.by ?? 'alice' } }])),
+          time: Object.fromEntries(all.map(([v, x]) => [v, new Date(NOW.getTime() - x.hours * HOUR).toISOString()])),
+        },
+      };
+    });
+  }
+  const check = async (version: string, fetch: typeof globalThis.fetch) => {
+    const { facts } = await checkRegistry([pkg('lib', version)], await options(fetch));
+    const got = facts.get(`lib@${version}`);
+    assert.ok(got);
+    return { got, signals: hijackSignals(got, NOW, 72).map((s) => s.text) };
+  };
+
+  it('is the one before the takeover, not the first release of the takeover', async () => {
+    const net = pack({
+      '1.0.0': { hours: 24 * 400 },
+      '1.0.1': { hours: 4, by: 'mallory', hook: true },
+      '1.0.2': { hours: 3, by: 'mallory', hook: true },
+    });
+    const { got, signals } = await check('1.0.2', net.fetch);
+    assert.equal(got.previous?.version, '1.0.0');
+    assert.deepEqual(signals, [
+      'published 3 h ago',
+      'new install script: postinstall "node x.js"',
+      'first release by this npm account',
+      'first release in 13 months',
+    ]);
+  });
+
+  it('is the highest version below when every one is recent, or this one is past the cooldown', async () => {
+    const young = pack({ '1.0.0': { hours: 5 }, '1.0.1': { hours: 4 }, '1.0.2': { hours: 3 } });
+    assert.equal((await check('1.0.2', young.fetch)).got.previous?.version, '1.0.1');
+    const later = pack({ '1.0.0': { hours: 24 * 400 }, '1.0.1': { hours: 101 }, '1.0.2': { hours: 100 } });
+    assert.equal((await check('1.0.2', later.fetch)).got.previous?.version, '1.0.1');
+  });
+
+  it('still sees a dependency added right after a breaking release', async () => {
+    const net = pack({ '1.0.0': { hours: 9999 }, '2.0.0': { hours: 24, deps: ['a'] }, '2.0.1': { hours: 3, deps: ['a', 'evil'] } });
+    const { got, signals } = await check('2.0.1', net.fetch);
+    assert.equal(got.previous?.version, '1.0.0');
+    assert.ok(signals.includes('new dependency since 2.0.0: evil'), signals.join('; '));
+  });
+});
+
 describe('takeover facts', () => {
   const ATTEST = `${NPM}/-/npm/v1/attestations`;
   /** An npm attestations document with SLSA v1 provenance built by `repo` and `workflow`. */
@@ -390,7 +452,7 @@ describe('revival, burst and install script facts', () => {
     const { facts } = await checkRegistry([pkg('lib', '1.0.1')], await options(lib(3, 'node-gyp rebuild').fetch));
     const got = facts.get('lib@1.0.1');
     assert.equal(got?.burst, 2, '2.0.0 and 0.9.9; not the canary');
-    assert.equal(got?.dormantDays, 0, '0.9.9 came out an hour before');
+    assert.equal(got?.dormantDays, 1499, '0.9.9 came out an hour before: part of the same burst');
     assert.equal(got?.riskyScripts, undefined);
     assert.equal(got?.newScripts, undefined, 'the previous version had an install script too');
   });

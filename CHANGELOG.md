@@ -7,6 +7,16 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Added
+
+- Lockfile checks for a git repository or a local tarball that the project did not ask for
+  (`lockfile-undeclared-url`, +60) and for another package in place of a direct dependency
+  (`lockfile-name-mismatch`, +60). Package managers install such an entry even from a
+  frozen lockfile. A dependency that itself depends on a git repository is flagged too, as
+  one that depends on a plain URL already was.
+- The project's `workspaces` folders, `overrides`, `resolutions` and `pnpm.overrides` count
+  as what it asks for.
+
 ### Changed
 
 - Newly obfuscated code is worth 30 points instead of 25, so with a fresh release it
@@ -19,6 +29,10 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ### Fixed
 
+- pnpm: a URL written as the `version` of a direct dependency counted as asked for by the
+  project, though pnpm does not compare it with `package.json`. Only the specifier counts.
+- An alias of a package whose name starts with `v` or a digit (`npm:vue@3`) was read as a
+  version range, and `npm:latest` in a Yarn 2+ lockfile as a package named `latest`.
 - The second release of a takeover was compared with the first, so it showed nothing new
   and passed, and the advice was to pin the first one. A version within the cooldown is
   now compared with the last version published at least a cooldown before it, for every

@@ -55,7 +55,8 @@ function parseClassic(text: string): LockfileData {
       path: entry.specs.join(', '),
       dev: false,
       optional: false,
-      ...(resolved && { resolved }),
+      // With an offline mirror, Yarn 1 records a bare file name: the mirror is its own config.
+      ...(resolved && !/^[^/:]+$/.test(resolved) && { resolved }),
       ...(integrity && { integrity }),
     });
   }
@@ -155,7 +156,14 @@ function parseBerry(text: string): LockfileData {
     const workspace = splitNameSpec(resolution)?.spec.startsWith('workspace:') === true;
     graphEntries.push({ path: key, specs: key.split(/,\s*/), deps, workspace });
   }
-  out.graph(specGraph(graphEntries));
+  const graph = specGraph(graphEntries);
+  out.graph(graph);
+  for (const e of graphEntries) {
+    if (!e.workspace) continue;
+    for (const [name, spec] of e.deps) {
+      out.directEntry(name, plainTag(spec), graph.bySpec?.get(`${name}@${spec}`) ?? graph.bySpec?.get(`${name}@npm:${spec}`));
+    }
+  }
   for (const [key, info] of Object.entries(doc)) {
     if (key === '__metadata') continue;
     if (!isObj(info)) throw new InputError(`yarn.lock: entry "${key}" is not a mapping`);
@@ -169,7 +177,8 @@ function parseBerry(text: string): LockfileData {
     const source = berrySource(parsed.spec, resolution);
     if (source === undefined) {
       // A workspace: its dependencies are the project's own specs.
-      out.specsOf(info['dependencies']);
+      const own = isObj(info['dependencies']) ? Object.entries(info['dependencies']) : [];
+      out.specsOf(Object.fromEntries(own.map(([n, spec]) => [n, typeof spec === 'string' ? plainTag(spec) : spec])));
       continue;
     }
     out.add({
@@ -179,10 +188,15 @@ function parseBerry(text: string): LockfileData {
       path: key,
       dev: false,
       optional: false,
-      ...(source === 'remote' && { resolved: parsed.spec }),
+      ...((source === 'remote' || source === 'git') && { resolved: parsed.spec }),
     });
   }
   return out.data();
+}
+
+/** Yarn 2+ writes the tag `latest` as `npm:latest`, which npm would read as an alias. */
+function plainTag(spec: string): string {
+  return /^npm:[^@]+$/.test(spec) ? spec.slice('npm:'.length) : spec;
 }
 
 /**

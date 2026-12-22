@@ -85,7 +85,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   warnings.push(...config.warnings);
   const manifest = await manifestDeps(opts.lockfile, warnings);
   const specs = new Set([...parsed.specs, ...manifest.specs]);
-  const signals = lockfileSignals(parsed.entries, specs, config.registries);
+  const signals = lockfileSignals(parsed.entries, specs, config.registries, parsed.direct);
   if ([...signals.values()].flat().some((s) => s.code === 'lockfile-foreign-host')) {
     warnings.push(
       'some lockfile URLs point to registries deepwatch was not told about; if you use one, ' +

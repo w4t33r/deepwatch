@@ -1,11 +1,11 @@
-import { readFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { glob, readFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 
 import { InputError } from '../errors.ts';
 import { clean } from '../text.ts';
 import type { Env, Signal, SignalCode } from '../types.ts';
-import type { Entry } from './collect.ts';
-import { realName } from './spec.ts';
+import type { DirectEntry, Entry } from './collect.ts';
+import { isRegistrySpec, realName, repoKey, tarballPath } from './spec.ts';
 
 /**
  * Lockfile tampering: entries that make the package manager fetch something other than
@@ -17,6 +17,7 @@ export const LOCKFILE_POINTS = {
   urlMismatch: 60,
   foreignHost: 60,
   undeclaredUrl: 60,
+  nameMismatch: 60,
   http: 30,
   noIntegrity: 20,
 } as const;
@@ -32,6 +33,7 @@ const URL_CODES: ReadonlySet<SignalCode> = new Set([
   'lockfile-url-mismatch',
   'lockfile-foreign-host',
   'lockfile-undeclared-url',
+  'lockfile-name-mismatch',
 ]);
 
 interface Registry {
@@ -51,17 +53,20 @@ interface Registry {
  * - a URL on a registry that does not name this package and version: `lockfile-url-mismatch`
  *   (`registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz` for lodash@4.17.21);
  * - a registry-shaped URL on another host: `lockfile-foreign-host`;
- * - any other URL that the project did not ask for: `lockfile-undeclared-url`;
+ * - any other URL, git repository or local tarball that the project did not ask for:
+ *   `lockfile-undeclared-url`;
+ * - another package in place of a direct dependency: `lockfile-name-mismatch`;
  * - plain http: `lockfile-http`;
  * - a registry package without an integrity hash, in a lockfile that records them:
  *   `lockfile-no-integrity` (npm would install it unverified).
  *
- * git and local packages are not checked.
+ * Local folders are not checked.
  */
 export function lockfileSignals(
   entries: readonly Entry[],
   specs: ReadonlySet<string>,
   registries: readonly string[],
+  direct: readonly DirectEntry[] = [],
 ): Map<string, Signal[]> {
   const bases = registries.flatMap((url): Registry[] => {
     const base = normalizeBase(url);
@@ -77,19 +82,22 @@ export function lockfileSignals(
   });
   // Longest first, so a registry under a path wins over one at the host's root.
   bases.sort((a, b) => b.key.length - a.key.length);
-  const declared = new Set([...specs].flatMap((spec) => urlKey(spec) ?? []));
+  const declared: Declared = {
+    urls: new Set([...specs].flatMap((spec) => urlKey(spec) ?? [])),
+    repos: new Set([...specs].flatMap((spec) => repoKey(spec) ?? [])),
+    tarballs: [...specs].flatMap((spec) => tarballPath(spec) ?? []),
+  };
   const recordsIntegrity = entries.some((e) => e.source === 'registry' && e.integrity !== undefined);
 
   const out = new Map<string, Signal[]>();
-  for (const e of entries) {
-    if (e.source !== 'registry' && e.source !== 'remote') continue;
+  const add = (e: Entry, signal: Signal) => {
     const id = `${e.name}@${e.version}`;
-    for (const signal of entrySignals(e, bases, declared, recordsIntegrity)) {
-      const list = out.get(id) ?? [];
-      if (!list.some((s) => s.code === signal.code && s.text === signal.text)) list.push(signal);
-      out.set(id, list);
-    }
-  }
+    const list = out.get(id) ?? [];
+    if (!list.some((s) => s.code === signal.code && s.text === signal.text)) list.push(signal);
+    out.set(id, list);
+  };
+  for (const { entry, signal } of replaced(entries, specs, direct)) add(entry, signal);
+  for (const e of entries) for (const signal of entrySignals(e, bases, declared, recordsIntegrity)) add(e, signal);
   return out;
 }
 
@@ -98,10 +106,63 @@ export function isUrlSignal(signal: Pick<Signal, 'code'>): boolean {
   return URL_CODES.has(signal.code);
 }
 
+/** What the project's own specs point to besides the registry. */
+interface Declared {
+  /** `host/path`. */
+  urls: ReadonlySet<string>;
+  /** repoKey of git specs. */
+  repos: ReadonlySet<string>;
+  tarballs: readonly string[];
+}
+
+/**
+ * Direct dependencies whose entry is another package: the project asks for `lodash@^4`,
+ * the lockfile installs `evil-pkg` under that name, and frozen installs do not compare the
+ * two. Only direct ones: the specs of dependencies are written nowhere but in the lockfile,
+ * and their aliases are common (`string-width-cjs`).
+ */
+function replaced(
+  entries: readonly Entry[],
+  specs: ReadonlySet<string>,
+  direct: readonly DirectEntry[],
+): Array<{ entry: Entry; signal: Signal }> {
+  const byPath = new Map(entries.map((e) => [e.path, e]));
+  // An override may put another package there on purpose: `"lodash": "npm:lodash-es@4"`.
+  const aliases = new Set([...specs].filter((s) => s.startsWith('npm:')).map((s) => realName('', s)));
+  return direct.flatMap(({ name, spec, to }) => {
+    const entry = byPath.get(to);
+    const wanted = realName(name, spec);
+    if (!entry || !isRegistrySpec(spec) || entry.name === wanted || aliases.has(entry.name)) return [];
+    const text = `lockfile installs ${clean(entry.name, 60)} for ${clean(wanted, 60)}, which the project asks for`;
+    return [{ entry, signal: signal('lockfile-name-mismatch', text, LOCKFILE_POINTS.nameMismatch) }];
+  });
+}
+
+/** A git repository or a file that no spec of the project names, or undefined. */
+function undeclaredSource(e: Entry, declared: Declared): Signal | undefined {
+  const resolved = e.resolved as string;
+  const tarball = tarballPath(resolved);
+  let what: string;
+  if (tarball !== undefined) {
+    if (declared.tarballs.some((d) => d === tarball || tarball.endsWith(`/${d}`) || d.endsWith(`/${tarball}`))) return undefined;
+    what = 'local tarball';
+  } else {
+    // A folder: its files are in the repository, where a reviewer sees them.
+    if (e.source === 'file') return undefined;
+    const repo = repoKey(resolved);
+    if (repo !== undefined && declared.repos.has(repo)) return undefined;
+    what = 'git source';
+  }
+  // As the lockfile writes it, without scheme and commit, to find the line and its history.
+  const written = resolved.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/)?/i, '').replace(/#.*$/, '');
+  const text = `${what} no project package.json asks for: ${clean(written, 90)}`;
+  return signal('lockfile-undeclared-url', text, LOCKFILE_POINTS.undeclaredUrl, written);
+}
+
 function entrySignals(
   e: Entry,
   bases: readonly Registry[],
-  declared: ReadonlySet<string>,
+  declared: Declared,
   recordsIntegrity: boolean,
 ): Signal[] {
   const found: Signal[] = [];
@@ -109,8 +170,12 @@ function entrySignals(
   if (e.source === 'registry' && recordsIntegrity && e.integrity === undefined && !e.bundled) {
     later.push(signal('lockfile-no-integrity', 'no integrity hash in the lockfile', LOCKFILE_POINTS.noIntegrity));
   }
-  const url = e.resolved === undefined ? undefined : parseUrl(e.resolved);
-  if (url === undefined) return later;
+  if (e.resolved === undefined) return later;
+  const url = e.source === 'git' || e.source === 'file' ? undefined : parseUrl(e.resolved);
+  if (url === undefined) {
+    const undeclared = undeclaredSource(e, declared);
+    return undeclared ? [undeclared, ...later] : later;
+  }
 
   const key = `${url.host}${url.pathname}`;
   const base = bases.find((b) => key.startsWith(b.key));
@@ -118,7 +183,7 @@ function entrySignals(
     found.push(signal('lockfile-http', 'lockfile URL uses plain http', LOCKFILE_POINTS.http, key));
   }
   const shown = clean(`${url.host}${url.pathname}`, 90);
-  if (declared.has(key)) {
+  if (declared.urls.has(key)) {
     // The project asked for this URL itself.
   } else if (base === undefined && e.source === 'registry') {
     const text = `lockfile URL on ${url.host}, not a configured registry`;
@@ -264,36 +329,85 @@ export async function manifestSpecs(lockfile: string, warnings: string[]): Promi
   return (await manifestDeps(lockfile, warnings)).specs;
 }
 
-/** Dependency specs and names (real names behind npm aliases) of the package.json next to the lockfile. */
+/** Workspace folders read at most: the patterns come from the repository being checked. */
+const MAX_WORKSPACES = 1000;
+
+/**
+ * Dependency specs and names (real names behind npm aliases) of the package.json next to
+ * the lockfile and of its `workspaces`, plus the specs of its overrides and resolutions.
+ */
 export async function manifestDeps(
   lockfile: string,
   warnings: string[],
 ): Promise<{ specs: string[]; names: string[]; pairs: Array<{ name: string; spec: string }> }> {
-  const file = join(dirname(lockfile), 'package.json');
-  let manifest: unknown;
+  const root = dirname(lockfile);
+  const out = { specs: [] as string[], names: [] as string[], pairs: [] as Array<{ name: string; spec: string }> };
+  const manifest = await readManifest(join(root, 'package.json'), warnings);
+  if (!manifest) return out;
+  const manifests = [manifest];
+  for (const file of await workspaceManifests(root, manifest['workspaces'], warnings)) {
+    const workspace = await readManifest(file, warnings);
+    if (workspace) manifests.push(workspace);
+  }
+  for (const m of manifests) {
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      const deps = m[field];
+      if (!isObject(deps)) continue;
+      for (const [name, spec] of Object.entries(deps)) {
+        if (typeof spec !== 'string') continue;
+        out.specs.push(spec);
+        out.names.push(realName(name, spec));
+        out.pairs.push({ name, spec });
+      }
+    }
+  }
+  const pnpm = manifest['pnpm'];
+  for (const forced of [manifest['overrides'], manifest['resolutions'], isObject(pnpm) ? pnpm['overrides'] : undefined]) {
+    out.specs.push(...nestedStrings(forced));
+  }
+  return out;
+}
+
+async function readManifest(file: string, warnings: string[]): Promise<Record<string, unknown> | undefined> {
   try {
-    manifest = JSON.parse(await readFile(file, 'utf8'));
+    const doc: unknown = JSON.parse(await readFile(file, 'utf8'));
+    return isObject(doc) ? doc : undefined;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
       warnings.push(`cannot read ${file}: ${(err as Error).message}`);
     }
-    return { specs: [], names: [], pairs: [] };
+    return undefined;
   }
-  if (typeof manifest !== 'object' || manifest === null) return { specs: [], names: [], pairs: [] };
-  const specs: string[] = [];
-  const names: string[] = [];
-  const pairs: Array<{ name: string; spec: string }> = [];
-  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
-    const deps = (manifest as Record<string, unknown>)[field];
-    if (typeof deps !== 'object' || deps === null) continue;
-    for (const [name, spec] of Object.entries(deps)) {
-      if (typeof spec !== 'string') continue;
-      specs.push(spec);
-      names.push(realName(name, spec));
-      pairs.push({ name, spec });
+}
+
+/** The package.json files of `workspaces` (a list, or `{ packages: [...] }` in Yarn 1), below `root` only. */
+async function workspaceManifests(root: string, workspaces: unknown, warnings: string[]): Promise<string[]> {
+  const list = isObject(workspaces) ? workspaces['packages'] : workspaces;
+  const patterns = (Array.isArray(list) ? list : []).filter(
+    (p): p is string => typeof p === 'string' && !p.startsWith('!') && !isAbsolute(p) && !p.split(/[\\/]/).includes('..'),
+  );
+  const found = new Set<string>();
+  const skip = (name: string) => /(?:^|[\\/])(?:node_modules|\.git)$/.test(name);
+  for (const pattern of patterns) {
+    for await (const file of glob(`${pattern.replace(/\/+$/, '')}/package.json`, { cwd: root, exclude: skip })) {
+      if (found.size >= MAX_WORKSPACES) {
+        warnings.push(`more than ${MAX_WORKSPACES} workspace folders: the rest were not read`);
+        return [...found];
+      }
+      found.add(join(root, file));
     }
   }
-  return { specs, names, pairs };
+  return [...found].sort();
+}
+
+/** Every string in nested objects: npm overrides nest by dependent. */
+function nestedStrings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return isObject(value) ? Object.values(value).flatMap(nestedStrings) : [];
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function signal(code: SignalCode, text: string, points: number, url?: string): Signal {

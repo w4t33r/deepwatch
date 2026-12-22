@@ -188,9 +188,11 @@ signature (npm does that when the version is published).
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
 the abbreviated packument for the comparison, plus both attestations when both
 versions have provenance, and their own manifest when they have an install script; only uploads within the cooldown get the full packument for
-an exact publish time and the publishers. Results are cached by tarball URL,
-since a published version never changes, so a repeat scan makes almost no registry
-requests. Packages are checked on the registry they were resolved from; a private
+an exact publish time and the publishers. Results are cached by tarball URL, except
+for versions within the cooldown, which are looked up on every scan. A cached version
+costs one `HEAD` a day, to notice that npm removed it, and is judged by its age today:
+the cache never changes the verdict of a scan, except that a removal can go unnoticed
+for up to a day. Packages are checked on the registry they were resolved from; a private
 registry that refuses access is listed in a warning, not flagged. pnpm, Yarn 2+ and
 Bun do not record the registry of a package, so npmjs is assumed: when npmjs has
 no package of that name at all (a private package), that is a warning too, and only

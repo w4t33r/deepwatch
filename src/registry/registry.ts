@@ -86,8 +86,10 @@ export interface RegistryResult {
 
 const NPMJS = 'https://registry.npmjs.org';
 const CACHE_FILE = 'registry.json';
-/** 3: risky install scripts, publish bursts and the time since the last release. */
-const CACHE_VERSION = 3;
+/** 4: entries carry `checkedAt`, and nothing younger than the cooldown is kept. */
+const CACHE_VERSION = 4;
+/** A cached version is asked for again after this long: npm may have removed it since. */
+const RECHECK_MS = 24 * 3_600_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'] as const;
@@ -97,7 +99,7 @@ const PACKUMENT_TIMEOUT_MS = 120_000;
 interface Cache {
   v: number;
   /** By tarball URL: the same name@version on two registries is two different things. */
-  entries: Record<string, RegistryFacts>;
+  entries: Record<string, { checkedAt: string; facts: RegistryFacts }>;
 }
 
 /**
@@ -115,9 +117,17 @@ interface Cache {
  * 3. Uploads within `cooldownHours`: the full packument for the exact publish time, and
  *    whether this version's publisher published any earlier one.
  *
- * Published versions are immutable, so results are cached by tarball URL for good
- * (removals are re-checked every run). Only the fields above are kept from the
- * documents; maintainer names and e-mails are never read into the cache.
+ * A published version does not change, so results are cached by tarball URL, and the
+ * verdict must not depend on the cache:
+ *
+ * - a version younger than the cooldown is looked up every run and never cached: its
+ *   burst, publisher and dormancy only count within the cooldown;
+ * - cached facts are judged by the version's age today (asScanned), not when they were read;
+ * - a cached version gets a new HEAD after a day, since npm may have removed it; removals
+ *   themselves are never cached.
+ *
+ * Only the fields above are kept from the documents; maintainer names and e-mails are
+ * never read into the cache.
  */
 export async function checkRegistry(
   pkgs: readonly LockedPackage[],
@@ -126,6 +136,9 @@ export async function checkRegistry(
   const cache = await readCache(opts.cacheDir);
   const facts = new Map<string, RegistryFacts>();
   const problems = new Map<string, string[]>();
+  const cooldownMs = (opts.cooldownHours ?? 72) * HOUR_MS;
+  const judge = (f: RegistryFacts) => asScanned(f, opts.now, opts.cooldownHours, opts.compareDays);
+  const isFresh = (f: RegistryFacts) => uploadAge(f, opts.now) < cooldownMs;
   const note = (kind: string, id: string) => problems.set(kind, [...(problems.get(kind) ?? []), id]);
 
   await mapLimit(
@@ -135,19 +148,28 @@ export async function checkRegistry(
       const id = `${pkg.name}@${pkg.version}`;
       const tarball = tarballUrl(pkg);
       const cached = cache.entries[tarball];
-      if (cached) {
-        facts.set(id, cached);
-        return;
-      }
       try {
+        if (cached && !isFresh(cached.facts)) {
+          const since = opts.now.getTime() - Date.parse(cached.checkedAt);
+          const recent = since >= 0 && since < RECHECK_MS;
+          if (recent || (await isUnchanged(tarball, cached.facts, opts))) {
+            if (!recent) cached.checkedAt = opts.now.toISOString();
+            facts.set(id, judge(cached.facts));
+            return;
+          }
+        }
+        delete cache.entries[tarball];
         const { facts: found } = await lookup(pkg, tarball, opts);
         if (found === 'no-access') return note('no access (private registry?)', id);
         if (found === 'not-found') return note('not found on their registry', id);
         if (found === 'not-on-npmjs') {
           return note('no such package on registry.npmjs.org (private? the lockfile does not name its registry)', id);
         }
-        facts.set(id, found);
-        if (!found.removed) cache.entries[tarball] = found;
+        const judged = judge(found);
+        facts.set(id, judged);
+        if (!found.removed && !isFresh(found)) {
+          cache.entries[tarball] = { checkedAt: opts.now.toISOString(), facts: judged };
+        }
       } catch (err) {
         if (err instanceof ServiceError && err.status !== undefined && err.status < 500) {
           return note(`registry answered HTTP ${err.status}`, id);
@@ -162,6 +184,17 @@ export async function checkRegistry(
     ([kind, ids]) => `registry check skipped for ${ids.length} package(s), ${kind}: ${ids.join(', ')}`,
   );
   return { facts, warnings };
+}
+
+/** Milliseconds since the upload; NaN when the registry gave no date. */
+function uploadAge(facts: RegistryFacts, now: Date): number {
+  return now.getTime() - (facts.uploadedAt ? Date.parse(facts.uploadedAt) : NaN);
+}
+
+/** Whether the registry still serves the tarball, and it is the upload the facts are about. */
+async function isUnchanged(tarball: string, facts: RegistryFacts, opts: RegistryOptions): Promise<boolean> {
+  const head = await fetchHead(tarball, opts.http);
+  return head.status < 300 && (head.lastModified === undefined || head.lastModified === facts.uploadedAt);
 }
 
 export interface LookupOptions extends RegistryOptions {
@@ -268,6 +301,8 @@ export async function lookup(
     const time = times[pkg.version];
     if (typeof time === 'string' && !Number.isNaN(Date.parse(time))) {
       facts.publishedAt = time;
+      // A registry that sends no Last-Modified: the publish time gives the version its age.
+      facts.uploadedAt ??= new Date(time).toISOString();
       const burst = nearbyVersions(times, pkg.version).filter((n) => !n.version.includes('-')).length;
       if (burst > 0) facts.burst = burst;
       const dormant = daysSinceLastRelease(times, pkg.version);
@@ -320,7 +355,7 @@ async function removedTimeline(
  */
 export function asScanned(facts: RegistryFacts, now: Date, cooldownHours = 72, compareDays = 30): RegistryFacts {
   if (facts.removed) return facts;
-  const age = now.getTime() - (facts.uploadedAt ? Date.parse(facts.uploadedAt) : NaN);
+  const age = uploadAge(facts, now);
   if (age > compareDays * 24 * HOUR_MS) {
     return { ...(facts.uploadedAt !== undefined && { uploadedAt: facts.uploadedAt }), old: true };
   }

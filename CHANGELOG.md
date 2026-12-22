@@ -7,6 +7,14 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Fixed
+
+- The registry cache no longer changes a verdict. Signals read while a version was fresh
+  (a new publisher, a publish burst) stayed with it for good, and a version that npm
+  removed after it was cached was never reported. Versions within the cooldown are now
+  looked up on every scan, cached ones are judged by their age today, and each gets a
+  `HEAD` request a day. The registry cache format is version 4.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

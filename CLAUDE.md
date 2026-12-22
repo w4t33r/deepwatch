@@ -96,6 +96,7 @@ Always pass `env` (`Deps.env`, `ScanOptions.env`, `InspectOptions.env`), as `tes
 
 ## Releases and conventions
 
+- `CONTRIBUTING.md` is the guide for people (setup, rules for a new check, how to release), and `SECURITY.md` says what counts as a vulnerability here. Keep both in step with this file.
 - Commits follow Conventional Commits (`feat:`, `fix:`, `docs:`, `ci:`, `build:`, `chore:`). Changes reach `main` through pull requests.
 - To release: in a pull request, run `npm version X.Y.Z --no-git-tag-version` and turn `[Unreleased]` into `[X.Y.Z] - <date>` in `CHANGELOG.md` (CI fails without that section). Merging it is the release: `release.yml` runs on every push to main, and when the `package.json` version is not on npm it runs the checks, publishes with npm trusted publishing (OIDC, no token), then tags `vX.Y.Z` and creates a GitHub release from the CHANGELOG section. Don't push tags by hand, and keep the workflow's file name: the npm trusted publisher is bound to it.
 - The published package holds only `dist/**/*.js`, `package.json`, `README.md`, `LICENSE` and `CHANGELOG.md`. Shipping any other file means updating the allowlist in `scripts/check-pack.js` and `files` in `package.json`.

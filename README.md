@@ -1,18 +1,41 @@
 # deepwatch
 
-osv-scanner tells you what is vulnerable. deepwatch tells you what to fix first, and
-which package looks like it was just hijacked.
-
-It is built to run in CI **before** `npm ci` / `pnpm install` / `yarn install` /
-`bun install`: it reads the lockfile and registry metadata, and never installs or runs
-a dependency. Only for a version that already looks suspicious does it download the
-tarball, to read what it contains; nothing in it is run or written to disk.
-
 [![npm](https://img.shields.io/npm/v/deepwatch-cli)](https://www.npmjs.com/package/deepwatch-cli)
+[![CI](https://github.com/w4t33r/deepwatch-cli/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/w4t33r/deepwatch-cli/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/deepwatch-cli)](LICENSE)
 
-> Status: early work (0.x). Works today: npm, pnpm, Yarn and Bun lockfiles, OSV advisories,
-> CISA KEV, EPSS with a 30-day trend, registry hijack signals, a content check of
-> suspicious tarballs, lockfile tampering checks, CVSS ratings, an allowlist, text/JSON/CSV/SARIF output and CI exit codes.
+Checks your lockfile **before** you install: what to fix first, and which package looks like
+it was just hijacked. For npm, pnpm, Yarn and Bun.
+
+```sh
+npx deepwatch-cli@0.5.0 scan
+```
+
+Vulnerability scanners know what someone has already reported. A package taken over an hour
+ago has no advisory yet, so deepwatch also looks at the release itself:
+
+- **Known problems:** malware and vulnerabilities from OSV, rated by
+  [CVSS, EPSS and CISA KEV](#vulnerability-ratings).
+- **Hijacked releases:** a [new install script, another publisher, lost provenance](#hijack-signals)
+  and more, compared with the version before.
+- **What is inside:** the [contents of suspicious tarballs](#package-contents), such as code that
+  starts reading tokens or hides a payload.
+- **A tampered lockfile:** [entries that fetch something else](#lockfile-checks) than what the
+  project asked for.
+- **Lookalikes:** [typosquats](#typosquatting) and [dependency confusion](#dependency-confusion).
+
+It never installs or runs a dependency. It reads the lockfile and registry metadata, and only
+for a version that already looks suspicious does it download the tarball, to read it in
+memory. Exit code `1` stops the build, and every finding says why and what to do.
+
+deepwatch is young (0.x): the report format may still change between minor versions.
+
+**Contents:** [Install](#install) · [Usage](#usage) · [Lockfiles](#lockfiles) ·
+[Options](#options) · [Vulnerability ratings](#vulnerability-ratings) ·
+[Hijack signals](#hijack-signals) · [Package contents](#package-contents) ·
+[Accepted risk](#accepted-risk) · [Inspect a package](#inspect-a-package) ·
+[Lockfile checks](#lockfile-checks) · [In CI](#in-ci) ·
+[Data sources and cache](#data-sources-and-cache) · [Contributing](#contributing)
 
 ## Install
 
@@ -547,41 +570,13 @@ Versions follow [semver](https://semver.org/); changes are listed in
 the report format or the `--fail-on` policies; a patch version does not. The JSON
 report records the `version` that produced it.
 
-To release, open a pull request that sets the version and gives the changes their
-section in `CHANGELOG.md` (rename `[Unreleased]` to `[0.5.0] - <date>` and start a new
-empty `[Unreleased]`):
+## Contributing
 
-```sh
-npm version 0.5.0 --no-git-tag-version   # set the version in package.json and the lockfile
-git commit -am "chore: release 0.5.0"     # merge it to main through a pull request
-```
-
-When it is merged, the Release workflow sees a version that is not on npm yet: it runs
-the checks, builds, publishes with npm trusted publishing (no npm token is stored
-anywhere), then tags `v0.5.0` and creates a GitHub release from the CHANGELOG section.
-A push to main that leaves the version alone publishes nothing. CI fails a pull request
-whose version has no CHANGELOG section.
-
-## Development
-
-In development, Node runs the TypeScript sources directly (type stripping), so use
-only erasable syntax: no `enum`, `namespace` or constructor parameter properties.
-The npm package ships JavaScript built into `dist/`, since Node does not strip types
-under `node_modules`.
-
-```sh
-npm ci              # install dev dependencies (install scripts are off, see .npmrc)
-node src/cli.ts scan   # run from source
-npm run check       # type check, then tests
-npm test            # tests only
-npm run build       # compile src/ to dist/
-npm run check-pack  # after a build: the package holds dist/cli.js and nothing unexpected
-node --test test/lockfile/npm.test.ts                         # one test file
-node --test --test-name-pattern="aliases" "test/**/*.test.ts" # tests matching a name
-```
-
-Tests use synthetic or recorded fixtures in `test/fixtures/` and make no network calls.
+Bug reports, false alarms, missed attacks and pull requests are welcome:
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to set the project up, where things are and what a
+new check needs. Report security problems in deepwatch itself privately, as
+[SECURITY.md](SECURITY.md) describes.
 
 ## License
 
-MIT
+[MIT](LICENSE)

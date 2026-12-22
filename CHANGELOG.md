@@ -2,8 +2,9 @@
 
 All notable changes to deepwatch. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/). Before 1.0.0, a minor version may change
-the hijack points, the report format or exit-code policies; a patch version does not.
+[Semantic Versioning](https://semver.org/). Before 1.0.0, any release
+may change the hijack points, the report format or exit-code policies: such changes are
+marked **Breaking** here, so pin an exact version.
 
 ## [Unreleased]
 

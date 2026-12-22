@@ -543,9 +543,10 @@ at all.
 ## Versions and releases
 
 Versions follow [semver](https://semver.org/); changes are listed in
-[CHANGELOG.md](CHANGELOG.md). Before 1.0.0, a minor version may change the hijack points,
-the report format or the `--fail-on` policies; a patch version does not. The JSON
-report records the `version` that produced it.
+[CHANGELOG.md](CHANGELOG.md). Before 1.0.0 releases count up the last number (0.4.1,
+0.4.2, ...), and any of them may change the hijack points, the report format or the
+`--fail-on` policies. The changelog marks such changes **Breaking**, so pin an exact
+version. The JSON report records the `version` that produced it.
 
 To release, open a pull request that sets the version and gives the changes their
 section in `CHANGELOG.md` (rename `[Unreleased]` to `[0.4.0] - <date>` and start a new

@@ -101,15 +101,20 @@ export function hijackSignals(facts: RegistryFacts, now: Date, cooldownHours: nu
 
   // A takeover adds a dependency to a patch or minor release (event-stream 3.3.6 added
   // flatmap-stream); a breaking release adding one is ordinary.
-  const added = (current.dependencies ?? []).filter((d) => !previous?.dependencies?.includes(d));
-  if (previous && added.length > 0 && isBreakingBump(previous.version, current.version) === false) {
+  // The version right before counts too: 2.0.1 may add one a day after 2.0.0, when the
+  // comparison is with 1.9.0.
+  for (const before of [previous, facts.skipped]) {
+    if (!before || isBreakingBump(before.version, current.version) !== false) continue;
+    const added = (current.dependencies ?? []).filter((d) => !before.dependencies?.includes(d));
+    if (added.length === 0) continue;
     const more = added.length - NAMES_SHOWN;
     const names = added.slice(0, NAMES_SHOWN).map((d) => clean(d, 40)).join(', ');
     signals.push({
       code: 'new-dependency',
-      text: `new dependency since ${previous.version}: ${names}${more > 0 ? ` and ${more} more` : ''}`,
+      text: `new dependency since ${before.version}: ${names}${more > 0 ? ` and ${more} more` : ''}`,
       points: SIGNAL_POINTS.newDependency,
     });
+    break;
   }
 
   const sizeBefore = previous?.unpackedSize;

@@ -283,11 +283,12 @@ deepwatch checks every copy of every package in the lockfile, offline:
 | --- | --- |
 | The URL is on a registry but names another package or version (`registry.npmjs.org/@evil/lodash/-/lodash-4.17.21.tgz` for lodash) | +60 |
 | A registry-shaped URL on a host that is not a configured registry | +60 |
-| A plain URL that no package.json of the project asks for | +60 |
+| A plain URL, a git repository or a local tarball that no package.json of the project asks for | +60 |
+| Another package installed in place of a direct dependency (the project asks for `lodash@^4`, the entry is `evil`) | +60 |
 | The URL uses plain `http://` | +30 |
 | No integrity hash, in a lockfile that records them for other packages | +20 |
 
-The points add to the hijack score, so each of the first three fails `--fail-on suspect`.
+The points add to the hijack score, so each of the first four fails `--fail-on suspect`.
 A URL with one of those problems is never requested, not even for the registry check.
 The JSON report gives every signal a stable `code`, such as `lockfile-url-mismatch`.
 
@@ -300,14 +301,19 @@ their own way (Artifactory, GitHub Packages), so there the path must name the pa
 and the version.
 
 What the project asks for comes from the lockfile's root and workspaces (npm, pnpm, Bun,
-Yarn 2+) and from the `package.json` next to the lockfile: a frozen install checks those
-against `package.json`. The dependency specs that a dependency's entry claims are only
-written in the lockfile, so they are not trusted: a registry package that depends on a
-plain URL is flagged too, which is also how some malware fetches its payload from outside
-the registry.
+Yarn 2+) and from the `package.json` next to the lockfile, its `workspaces`, `overrides`
+and `resolutions`: a frozen install checks those against `package.json`. It does not
+check that the entry matches: npm 11, pnpm 9, Yarn 1 and Bun install a git repository or
+a tarball that an edited entry points to, and every one of them, npm 12, pnpm 12 and
+Yarn 4 included, installs another package under the name of the one asked for. The
+dependency specs that a dependency's entry claims are only written in the lockfile, so
+they are not trusted: a registry package that depends on a plain URL is flagged too,
+which is also how some malware fetches its payload from outside the registry.
 
-Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the plain-URL
-check applies to it. git and local packages are not checked. Text from the lockfile, the
+Yarn 2+ records neither tarball URLs nor npm integrity hashes, so only the checks of the
+source and of the name apply to it. Yarn 1 records no roots, but there the tarball URL must
+name the package. A git repository is compared by host and path, not by commit, and local
+folders are not checked: their files are in the repository. Text from the lockfile, the
 registry and advisories is printed without control, zero-width or bidi characters.
 
 ## Typosquatting

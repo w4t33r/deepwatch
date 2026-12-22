@@ -55,7 +55,7 @@ export function readNpmLockfile(text: string): LockfileData {
   }
 
   const out = new PackageCollector();
-  out.graph(npmGraph(packages));
+  out.graph(npmGraph(packages, out));
   for (const [path, raw] of Object.entries(packages)) {
     if (!isObject(raw)) {
       throw new InputError(`package-lock.json: entry "${path}" is not an object`);
@@ -97,7 +97,7 @@ export function readNpmLockfile(text: string): LockfileData {
  * below the dependent, then below each folder above it. A workspace link points to its
  * folder; the root's and the workspace folders' dependencies are the roots.
  */
-function npmGraph(packages: Record<string, unknown>): DepGraphData {
+function npmGraph(packages: Record<string, unknown>, out: PackageCollector): DepGraphData {
   const edges = new Map<string, string[]>();
   const roots: string[] = [];
   const resolve = (from: string, name: string): string | undefined => {
@@ -122,7 +122,13 @@ function npmGraph(packages: Record<string, unknown>): DepGraphData {
     const deps = fields.flatMap((f) => (isObject(raw[f]) ? Object.keys(raw[f]) : []));
     const found = [...new Set(deps)].flatMap((name) => resolve(path, name) ?? []);
     edges.set(path, found);
-    if (own) roots.push(...found);
+    if (!own) continue;
+    roots.push(...found);
+    for (const field of fields) {
+      for (const [name, spec] of Object.entries(isObject(raw[field]) ? raw[field] : {})) {
+        out.directEntry(name, spec, resolve(path, name));
+      }
+    }
   }
   return { roots: [...new Set(roots)], edges };
 }

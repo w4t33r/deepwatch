@@ -30,8 +30,20 @@ export interface LockfileData {
   specs: Set<string>;
   /** Names of the project's own dependencies (the real names behind npm aliases). */
   directNames: Set<string>;
+  /**
+   * What the lockfile installs for each dependency of the project: the name and spec the
+   * project asks for, and the `Entry.path` it gets. Empty for Yarn 1, which
+   * records no roots: there the tarball URL must name the package.
+   */
+  direct: DirectEntry[];
   /** Who depends on whom, by `Entry.path`; absent when the lockfile gives no graph. */
   graph?: DepGraphData;
+}
+
+export interface DirectEntry {
+  name: string;
+  spec: string;
+  to: string;
 }
 
 /** A lockfile's dependency graph between entries, by `Entry.path`. */
@@ -57,6 +69,7 @@ export class PackageCollector {
   readonly #entries: Entry[] = [];
   readonly #specs = new Set<string>();
   readonly #direct = new Set<string>();
+  readonly #directEntries: DirectEntry[] = [];
   #graph: DepGraphData | undefined;
 
   /** Set the dependency graph, once the parser has read every entry. */
@@ -102,6 +115,11 @@ export class PackageCollector {
     this.#direct.add(typeof spec === 'string' ? realName(name, spec) : name);
   }
 
+  /** Record which entry a dependency of the project gets. */
+  directEntry(name: string, spec: unknown, to: string | undefined): void {
+    if (typeof spec === 'string' && to !== undefined) this.#directEntries.push({ name, spec, to });
+  }
+
   /** Record every entry of a `{ name: spec }` dependency map of the project itself. */
   specsOf(deps: unknown): void {
     if (typeof deps !== 'object' || deps === null || Array.isArray(deps)) return;
@@ -123,6 +141,7 @@ export class PackageCollector {
       entries: [...this.#entries],
       specs: new Set(this.#specs),
       directNames: new Set(this.#direct),
+      direct: [...this.#directEntries],
       ...(this.#graph && { graph: this.#graph }),
     };
   }

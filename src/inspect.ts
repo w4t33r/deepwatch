@@ -266,7 +266,7 @@ async function lockfileView(path: string, id: string, env: Env, warnings: string
       optional: e.optional,
     })),
     // Signals need the whole lockfile: whether integrity is recorded is judged across it.
-    signals: lockfileSignals(parsed.entries, specs, config.registries).get(id) ?? [],
+    signals: lockfileSignals(parsed.entries, specs, config.registries, parsed.direct).get(id) ?? [],
   };
 }
 

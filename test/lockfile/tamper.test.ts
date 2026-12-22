@@ -10,6 +10,7 @@ import { InputError } from '../../src/errors.ts';
 import type { Entry } from '../../src/lockfile/collect.ts';
 import { parseLockfile } from '../../src/lockfile/index.ts';
 import { readNpmLockfile } from '../../src/lockfile/npm.ts';
+import { isRegistrySpec, realName, repoKey } from '../../src/lockfile/spec.ts';
 import {
   allowedRegistries,
   DEFAULT_REGISTRIES,
@@ -117,10 +118,80 @@ describe('lockfileSignals', () => {
     assert.deepEqual(signals([clean, tampered]), { 'lodash@4.17.21': ['lockfile-url-mismatch +60'] });
   });
 
-  it('leaves git and local packages alone', () => {
-    const git = entry({ source: 'git', resolved: 'git+ssh://git@github.com/a/b.git#0123', integrity: undefined });
-    const file = entry({ source: 'file', resolved: 'file:../b', integrity: undefined });
-    assert.deepEqual(signals([entry(), git, file]), {});
+  it('flags a git repository or a local tarball that the project did not ask for', () => {
+    const flagged = { 'lodash@4.17.21': ['lockfile-undeclared-url +60'] };
+    const git = entry({ source: 'git', resolved: 'git+ssh://git@github.com/evil/lodash.git#0123', integrity: undefined });
+    assert.deepEqual(signals([entry(), git], ['^4.17.21', 'lodash/lodash']), flagged);
+    assert.deepEqual(signals([entry(), git], ['evil/lodash#v1']), {});
+    const [found] = lockfileSignals([git], new Set(), DEFAULT_REGISTRIES).get('lodash@4.17.21') ?? [];
+    assert.equal(found?.text, 'git source no project package.json asks for: git@github.com/evil/lodash.git');
+    assert.equal(found?.url, 'git@github.com/evil/lodash.git', 'as the lockfile has it, to find the line');
+
+    const file = entry({ source: 'file', resolved: 'file:vendor/evil.tgz', integrity: undefined });
+    assert.deepEqual(signals([entry(), file], ['file:./other.tgz']), flagged);
+    assert.deepEqual(signals([entry(), file], ['file:./vendor/evil.tgz']), {});
+    // npm also takes a shorthand or a bare path in `resolved`.
+    for (const resolved of ['evil/lodash', 'evil.tgz', './evil.tgz']) {
+      assert.deepEqual(signals([entry(), entry({ source: 'remote', resolved, integrity: undefined })]), flagged, resolved);
+    }
+    const folder = entry({ source: 'file', resolved: 'file:../b', integrity: undefined });
+    assert.deepEqual(signals([entry(), folder]), {}, 'a folder is in the repository');
+  });
+
+  it('flags another package in place of a direct dependency, in every format that records them', () => {
+    const integrity = 'sha512-AAAA';
+    const files = (spec: string): Record<string, string> => ({
+      'package-lock.json': JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { dependencies: { lodash: spec } },
+          'node_modules/lodash': { name: 'evil', version: '4.17.21', resolved: `${NPM}/evil/-/evil-4.17.21.tgz`, integrity },
+        },
+      }),
+      'pnpm-lock.yaml': [
+        "lockfileVersion: '9.0'", 'importers:', '  .:', '    dependencies:', '      lodash:', `        specifier: ${spec}`,
+        '        version: evil@4.17.21', 'packages:', '  evil@4.17.21:', `    resolution: {integrity: ${integrity}}`, 'snapshots:', '  evil@4.17.21: {}', '',
+      ].join('\n'),
+      'yarn.lock': [
+        '__metadata:', '  version: 8', `"lodash@${spec.startsWith('npm:') ? spec : `npm:${spec}`}":`, '  version: 4.17.21', '  resolution: "evil@npm:4.17.21"',
+        '"p@workspace:.":', '  version: 0.0.0-use.local', '  resolution: "p@workspace:."', '  dependencies:', `    lodash: "${spec}"`, '',
+      ].join('\n'),
+      'bun.lock': JSON.stringify({
+        lockfileVersion: 1,
+        workspaces: { '': { dependencies: { lodash: spec } } },
+        packages: { lodash: ['evil@4.17.21', '', {}, integrity] },
+      }),
+    });
+    const check = (name: string, text: string, more: string[] = []) => {
+      const d = parseLockfile(name, text);
+      return [...lockfileSignals(d.entries, new Set([...d.specs, ...more]), DEFAULT_REGISTRIES, d.direct)];
+    };
+    for (const [name, text] of Object.entries(files('^4.17.21'))) {
+      const [found] = check(name, text);
+      assert.equal(found?.[0], 'evil@4.17.21', name);
+      assert.deepEqual(found?.[1].map((s) => s.text), ['lockfile installs evil for lodash, which the project asks for'], name);
+      assert.deepEqual(check(name, text, ['npm:evil@^4']), [], `${name}: an override asks for it`);
+    }
+    for (const [name, text] of Object.entries(files('npm:evil@^4.17.21'))) assert.deepEqual(check(name, text), [], `${name}: an alias`);
+  });
+
+  it('does not take what pnpm resolved for what the project asked for', () => {
+    const lock = (specifier: string) => [
+      "lockfileVersion: '9.0'", 'importers:', '  .:', '    dependencies:', '      lodash:', `        specifier: ${specifier}`,
+      '        version: https://evil.example/l.tgz', 'packages:', '  lodash@https://evil.example/l.tgz:',
+      '    resolution: {tarball: https://evil.example/l.tgz}', '    version: 4.17.21', 'snapshots:', '  lodash@https://evil.example/l.tgz: {}', '',
+    ].join('\n');
+    const check = (specifier: string) => {
+      const d = parseLockfile('pnpm-lock.yaml', lock(specifier));
+      return signals(d.entries, [...d.specs]);
+    };
+    assert.deepEqual(check('^4.17.21'), { 'lodash@4.17.21': ['lockfile-undeclared-url +60'] });
+    assert.deepEqual(check('https://evil.example/l.tgz'), {});
+  });
+
+  it('leaves a Yarn 1 offline mirror alone', () => {
+    const d = parseLockfile('yarn.lock', '# yarn lockfile v1\n\nlodash@^4:\n  version "4.17.21"\n  resolved "lodash-4.17.21.tgz#abc"\n');
+    assert.deepEqual(signals(d.entries), {});
   });
 
   it('finds nothing in the fixture lockfiles of every format', () => {
@@ -136,7 +207,9 @@ describe('lockfileSignals', () => {
     ] as const) {
       const parsed = parseLockfile(name, fixture(file));
       assert.equal(parsed.entries.length, 40, file);
-      assert.deepEqual([...lockfileSignals(parsed.entries, parsed.specs, DEFAULT_REGISTRIES)], [], file);
+      // Yarn 1 records no project specs: scan adds those of package.json.
+      const specs = new Set([...parsed.specs, ...(file === 'yarn-v1.lock' ? ['github:jonschlinkert/is-number#7.0.0'] : [])]);
+      assert.deepEqual([...lockfileSignals(parsed.entries, specs, DEFAULT_REGISTRIES, parsed.direct)], [], file);
     }
   });
 });
@@ -158,6 +231,43 @@ describe('npm lockfile specs', () => {
     assert.deepEqual([...data.specs].sort(), ['^1.0.0', 'https://cdn.example/direct.tgz']);
     assert.equal(data.entries.find((e) => e.name === 'inner')?.bundled, true);
     assert.deepEqual(Object.keys(signals(data.entries, [...data.specs])), ['evil@1.0.0']);
+  });
+});
+
+describe('repoKey and isRegistrySpec', () => {
+  it('gives one key to every form of a repository', () => {
+    for (const spec of [
+      'Acme/Lib', 'acme/lib#v1', 'github:acme/lib#semver:^1', 'git+ssh://git@github.com/acme/lib.git#0123', 'git@github.com:acme/lib.git',
+      'git+https://github.com/acme/lib.git', 'https://github.com/acme/lib', 'git://github.com/acme/lib.git',
+      'https://codeload.github.com/acme/lib/tar.gz/0123', 'https://github.com/acme/lib/archive/v1.tar.gz', 'git+ssh://git@github.com:acme/lib.git',
+    ]) assert.equal(repoKey(spec), 'github.com/acme/lib', spec);
+    for (const spec of ['gitlab:g/sub/p', 'https://gitlab.com/g/sub/p/-/archive/v1/p.tar.gz', 'https://gitlab.com/api/v4/projects/g%2Fsub%2Fp/repository/archive.tar.gz?ref=1']) {
+      assert.equal(repoKey(spec), 'gitlab.com/g/sub/p', spec);
+    }
+    assert.equal(repoKey('ssh://git@git.example:2222/a/b.git'), 'git.example:2222/a/b');
+    for (const spec of ['^1.0.0', 'latest', '*', '', 'npm:a@1', './a', '../a/b', 'workspace:*']) assert.equal(repoKey(spec), undefined, spec);
+  });
+
+  it('tells an alias from a range', () => {
+    assert.equal(realName('vue35', 'npm:vue@3.5.42'), 'vue');
+    assert.equal(realName('zip', 'npm:7zip-bin@5'), '7zip-bin');
+    assert.equal(realName('a', 'npm:@s/b@1'), '@s/b');
+    assert.equal(realName('a', 'npm:b'), 'b');
+    for (const range of ['npm:^4.3.4', 'npm:4.3.4', 'npm:*', 'npm:v1.0.0', '^1']) assert.equal(realName('ms', range), 'ms', range);
+  });
+
+  it('reads `npm:latest` in a Yarn 2+ lockfile as a tag', () => {
+    const d = parseLockfile('yarn.lock', [
+      '__metadata:', '  version: 8', '"vue-tsc@npm:latest":', '  version: 3.3.7', '  resolution: "vue-tsc@npm:3.3.7"',
+      '"p@workspace:.":', '  version: 0.0.0-use.local', '  resolution: "p@workspace:."', '  dependencies:', '    vue-tsc: "npm:latest"', '',
+    ].join('\n'));
+    assert.deepEqual([...d.directNames], ['vue-tsc']);
+    assert.deepEqual([...lockfileSignals(d.entries, d.specs, DEFAULT_REGISTRIES, d.direct)], []);
+  });
+
+  it('knows what the registry answers', () => {
+    for (const spec of ['^1.0.0', '>=1 <2 || 3.x', 'latest', '*', '', 'npm:a@1']) assert.equal(isRegistrySpec(spec), true, spec);
+    for (const spec of ['a/b', 'file:a.tgz', 'a.tgz', 'workspace:*', 'https://x.example/a', 'catalog:']) assert.equal(isRegistrySpec(spec), false, spec);
   });
 });
 
@@ -239,6 +349,20 @@ describe('manifestSpecs', () => {
       JSON.stringify({ dependencies: { a: '^1.0.0' }, devDependencies: { b: 'https://cdn.example/b.tgz' } }),
     );
     assert.deepEqual(await manifestSpecs(join(dir, 'yarn.lock'), warnings), ['^1.0.0', 'https://cdn.example/b.tgz']);
+    await writeFile(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        workspaces: { packages: ['packages/*', '!packages/x', '../*', '/'] },
+        overrides: { a: { b: 'npm:c@1' } },
+        resolutions: { d: 'e/f' },
+        pnpm: { overrides: { g: 'https://cdn.example/g.tgz' } },
+      }),
+    );
+    await mkdir(join(dir, 'packages/one'), { recursive: true });
+    await writeFile(join(dir, 'packages/one/package.json'), JSON.stringify({ dependencies: { h: 'git+https://git.example/h.git' } }));
+    assert.deepEqual(await manifestSpecs(join(dir, 'yarn.lock'), warnings), [
+      'git+https://git.example/h.git', 'npm:c@1', 'e/f', 'https://cdn.example/g.tgz',
+    ]);
     await writeFile(join(dir, 'package.json'), '{ broken');
     assert.deepEqual(await manifestSpecs(join(dir, 'yarn.lock'), warnings), []);
     assert.equal(warnings.length, 1);

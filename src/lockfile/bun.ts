@@ -46,13 +46,15 @@ export function readBunLockfile(text: string): LockfileData {
     return undefined;
   };
 
+  const out = new PackageCollector();
   const roots = { prod: [] as string[], dev: [] as string[], optional: [] as string[] };
   for (const ws of Object.values(workspaces)) {
     if (!isObj(ws)) continue;
     const scope = typeof ws['name'] === 'string' ? [ws['name']] : [];
     const add = (field: string, into: string[]) => {
-      for (const dep of Object.keys(isObj(ws[field]) ? ws[field] : {})) {
+      for (const [dep, spec] of Object.entries(isObj(ws[field]) ? ws[field] : {})) {
         const key = resolve(scope, dep);
+        out.directEntry(dep, spec, key);
         if (key) into.push(key);
       }
     };
@@ -75,7 +77,6 @@ export function readBunLockfile(text: string): LockfileData {
 
   const keys = Object.keys(packages);
   const reach = classify({ roots, edges }, keys);
-  const out = new PackageCollector();
   out.graph({
     roots: [...new Set([...roots.prod, ...roots.dev, ...roots.optional])],
     edges: new Map(keys.map((key) => {
@@ -83,6 +84,10 @@ export function readBunLockfile(text: string): LockfileData {
       return [key, [...e.deps, ...e.optional]];
     })),
   });
+  // Bun checks these against package.json on a frozen install, as it does the workspaces.
+  for (const field of ['overrides', 'catalog']) {
+    for (const spec of Object.values(isObj(doc[field]) ? doc[field] : {})) out.spec(spec);
+  }
   for (const ws of Object.values(workspaces)) {
     if (isObj(ws)) for (const field of DEP_FIELDS) out.specsOf(ws[field]);
   }
@@ -106,7 +111,7 @@ export function readBunLockfile(text: string): LockfileData {
       dev: r.dev,
       optional: r.optional,
       ...(kind === 'registry' && registry.endsWith('.tgz') && { resolved: registry }),
-      ...(kind === 'remote' && { resolved: id.spec }),
+      ...(kind !== 'registry' && { resolved: id.spec }),
       ...(integrity && { integrity }),
     });
   }

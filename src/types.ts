@@ -24,6 +24,7 @@ export type SignalCode =
   | 'lockfile-url-mismatch'
   | 'lockfile-foreign-host'
   | 'lockfile-undeclared-url'
+  | 'lockfile-name-mismatch'
   | 'lockfile-http'
   | 'lockfile-no-integrity';
 

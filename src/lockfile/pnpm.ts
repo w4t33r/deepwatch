@@ -54,29 +54,40 @@ const IMPORTER_FIELDS = [
 ] as const;
 
 /**
- * The project's dependency specs: each importer's `{ specifier, version }` (v6 keeps a
- * single project's at the top level). A frozen install checks them against package.json;
+ * The project's dependency specs: each importer's `specifier` (v6 keeps a single project's
+ * at the top level) and the overrides. A frozen install checks them against package.json;
  * the dependency maps of `snapshots` and `packages` nothing checks, so they are not read.
  */
 function collectSpecs(doc: Obj, out: PackageCollector): void {
   const importers = isObj(doc['importers']) ? Object.values(doc['importers']) : [];
+  for (const spec of Object.values(isObj(doc['overrides']) ? doc['overrides'] : {})) out.spec(spec);
   for (const importer of [doc, ...importers]) {
     if (!isObj(importer)) continue;
+    const specifiers = importer['specifiers'];
     for (const field of IMPORTER_FIELDS) {
       const deps = importer[field];
       if (!isObj(deps)) continue;
       for (const [name, dep] of Object.entries(deps)) {
-        if (isObj(dep)) {
-          out.spec(dep['specifier']);
-          out.spec(dep['version']);
-          out.direct(name, dep['specifier']);
-        } else {
-          out.spec(dep);
-          out.direct(name, dep);
-        }
+        // Not `version`: pnpm does not check it, so an edited lockfile can say anything there.
+        const written = isObj(dep) ? dep['specifier'] : isObj(specifiers) ? specifiers[name] : undefined;
+        const spec = catalogSpec(doc, name, written);
+        out.spec(spec);
+        out.direct(name, spec);
+        const ref = isObj(dep) ? dep['version'] : dep;
+        const node = typeof ref === 'string' ? nodeId(name, ref.replace(/^\//, '')) : undefined;
+        out.directEntry(name, spec, node === undefined ? undefined : stripPeers(node));
       }
     }
   }
+}
+
+/** The spec behind `catalog:` or `catalog:<name>`, which the lockfile's catalogs repeat. */
+function catalogSpec(doc: Obj, name: string, spec: YamlValue | undefined): YamlValue | undefined {
+  if (typeof spec !== 'string' || !spec.startsWith('catalog:')) return spec;
+  const catalogs = isObj(doc['catalogs']) ? doc['catalogs'] : {};
+  const catalog = catalogs[spec.slice('catalog:'.length).trim() || 'default'];
+  const entry = isObj(catalog) ? catalog[name] : undefined;
+  return isObj(entry) ? entry['specifier'] : spec;
 }
 
 function parseV9(doc: Obj, out: PackageCollector): void {
@@ -188,6 +199,7 @@ function addPackage(out: PackageCollector, key: string, info: Obj, dev: boolean,
     dev,
     optional,
     ...(tarball && { resolved: tarball }),
+    ...(!tarball && typeof resolution['repo'] === 'string' && { resolved: resolution['repo'] }),
     ...(typeof resolution['integrity'] === 'string' && { integrity: resolution['integrity'] }),
   });
 }

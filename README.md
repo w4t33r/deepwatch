@@ -180,13 +180,16 @@ telling when each one came out takes the full packument, which is only read with
 | A new `preinstall` / `install` / `postinstall` the previous version did not have | +40 |
 | An install command that pipes a download into a shell, downloads a file, runs PowerShell, opens `/dev/tcp`, decodes base64, or runs inline code that reaches out (`node -e` with `https`, `child_process`, `process.env`, ...), or runs or installs a package that is not in the lockfile (`npx`, `pnpm dlx`, `npm install <name>`), new or changed since the previous version | +30 |
 | No provenance, while the previous version had it | +30 |
-| Provenance names another repository or workflow than the previous version's | +30 |
+| Provenance names another repository or workflow than the previous version's, a branch that does not look like a release branch, or an event that outsiders can trigger (`pull_request_target`, `issue_comment`) | +30 |
+| Published with a personal token, while CI published the previous version (npm trusted publishing; within the cooldown, and not together with missing provenance) | +30 |
+| A new dependency from git or a URL instead of the registry (not counted as a new dependency as well) | +40 |
 | The first release by an npm account that published no earlier version (within the cooldown) | +25 |
 | A new dependency in a patch or minor release (a breaking release may add them) | +25 |
 | Unpacked size grew 5x or more, and by at least 100 KB | +25 |
 | Published less than `--cooldown` hours ago (default 72) | +20 |
 | The first release of the package in more than a year (within the cooldown) | +20 |
 | Two or more other release versions published within 24 hours of it (within the cooldown) | +15 |
+| The package itself first appeared less than 30 days before this version (within the cooldown; then a burst does not count) | +15 |
 
 The signals add up to a hijack score, capped at 100; a package's score is the higher
 of its advisory score and its hijack score. `--fail-on suspect` fails from 50: a
@@ -206,7 +209,7 @@ terminal escape sequences.
 
 A publisher that is a trusted publisher (OIDC from a CI workflow) does not count as a
 new account: moving to it is a hardening. The provenance repository and workflow are
-read from the attestation the registry links to; deepwatch does not verify its
+read from the attestation the registry links to, and so are the branch and the event; deepwatch does not verify its
 signature (npm does that when the version is published).
 
 Cost: one `HEAD` request per package. Only versions uploaded in the last 30 days get
@@ -414,7 +417,7 @@ packages depend on, from [npm-high-impact](https://github.com/wooorm/npm-high-im
 Measured on the 15,000 high-impact packages outside the list (all legitimate), 0.62%
 are flagged; of 38 known typosquats (the 2017 crossenv campaign and others), 27 are
 caught, and most of the rest imitate names that are not npm packages (ffmpeg, opencv).
-A typosquat does not fail `--fail-on suspect` alone, nor with a fresh release (45): some
+A typosquat does not fail `--fail-on suspect` alone, nor with a fresh release (45), unless the package itself is new too (60): some
 legitimate packages have names close to popular ones (`wouter`, `tslog`), and they must
 not fail on each of their releases. With a new install script, a new publisher or code
 that newly reads credentials, it does.

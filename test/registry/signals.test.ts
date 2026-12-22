@@ -30,6 +30,50 @@ describe('hijackSignals', () => {
     assert.equal(signalScore(hijackSignals(facts, NOW, 72)), 100);
   });
 
+  it('counts a personal token after CI once, not with missing provenance', () => {
+    const facts = { current: v({ version: '1.0.1' }), previous: v(), leftTrustedPublisher: true };
+    assert.deepEqual(texts(facts), ['published with a personal token (CI published 1.0.0) +30']);
+    assert.deepEqual(texts({ ...facts, previous: v({ provenance: true }) }), ['no provenance (1.0.0 had it) +30']);
+  });
+
+  it('flags a new dependency from outside the registry, once', () => {
+    const facts = {
+      current: v({ version: '1.0.1', dependencies: ['a', 'b', 'x'], remoteDependencies: ['a', 'x'] }),
+      previous: v({ dependencies: ['a'], remoteDependencies: ['a'] }),
+    };
+    assert.deepEqual(texts(facts), [
+      'new dependency from git or a URL since 1.0.0: x +40',
+      'new dependency since 1.0.0: b +25',
+    ]);
+    assert.deepEqual(texts({ current: facts.current }), [], 'nothing to compare a first release with');
+  });
+
+  it('counts a new package, but not its burst of first releases', () => {
+    assert.deepEqual(texts({ current: v(), packageDays: 0, burst: 5 }), ['the package itself is new: first published the same day +15']);
+    assert.deepEqual(texts({ current: v(), packageDays: 1 }), ['the package itself is new: first published 1 day earlier +15']);
+    assert.deepEqual(texts({ current: v(), packageDays: 30, burst: 5 }), ['5 other versions published within 24 h +15']);
+  });
+
+  it('flags a build from an odd branch or by an event outsiders can trigger', () => {
+    const built = (ref: string, event = 'push') => ({ repository: 'github.com/a/b', workflow: 'release.yml', ref, event });
+    const run = (now: ReturnType<typeof built>, before = built('refs/heads/main'), version = '7.29.1') =>
+      texts({
+        current: v({ version, provenance: true, provenanceSource: now }),
+        previous: v({ version: '7.29.0', provenance: true, provenanceSource: before }),
+      });
+    assert.deepEqual(run(built('refs/heads/oidc-test')), ['built from branch oidc-test of github.com/a/b (release.yml); 7.29.0 was not +30']);
+    assert.deepEqual(run(built('refs/heads/main', 'issue_comment')), [
+      'built on issue_comment, which outsiders can trigger, of github.com/a/b (release.yml); 7.29.0 was not +30',
+    ]);
+    // Maintenance and release branches, tags, and a project that always builds that way.
+    for (const ref of ['refs/heads/7.x', 'refs/heads/v2.x', 'refs/heads/sdk-7', 'refs/heads/fix-v7.29.1', 'refs/heads/changeset-release/main', 'refs/tags/v7.29.1']) {
+      assert.deepEqual(run(built(ref)), [], ref);
+    }
+    assert.deepEqual(run(built('refs/heads/spring'), built('refs/heads/winter')), []);
+    assert.deepEqual(run(built('refs/heads/main', 'issue_comment'), built('refs/heads/main', 'issue_comment')), []);
+    assert.deepEqual(run({ repository: 'github.com/a/b', workflow: 'release.yml' } as ReturnType<typeof built>), [], 'no data');
+  });
+
   it('reports a removed version and nothing else', () => {
     assert.deepEqual(texts({ removed: true }), ['version removed from the npm registry +60']);
   });

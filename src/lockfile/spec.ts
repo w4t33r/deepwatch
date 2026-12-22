@@ -24,6 +24,15 @@ export function realName(name: string, spec: string): string {
   return rest === '' || /^(?:[\d^~<>=*]|v\d)/.test(rest) ? name : rest;
 }
 
+/**
+ * A dependency spec that fetches code from outside the registry: a URL, git, or GitHub's
+ * `owner/repo`. npm runs the `prepare` script of a git dependency, whatever install
+ * scripts the registry shows.
+ */
+export function isRemoteSpec(spec: string): boolean {
+  return isGitSpec(spec) || /^https?:\/\//i.test(spec) || /^[\w-][\w.-]*\/[\w.-]+(?:#.*)?$/.test(spec);
+}
+
 /** git, GitHub shorthand or a git URL. */
 export function isGitSpec(spec: string): boolean {
   return /^(git\+|git:|github:|gitlab:|bitbucket:|ssh:\/\/git@)/.test(spec) || /\.git(#|$)/.test(spec);

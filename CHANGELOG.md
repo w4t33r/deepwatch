@@ -30,6 +30,12 @@ the score, the report format or exit-code policies; a patch version does not.
   loaded starts doing what malware does, such as running decoded code, reading tokens or
   sending requests to a new domain. npm 12 does not run install scripts by default, and
   several takeovers of 2026 work this way; @solana/web3.js 1.95.7 (2024) did too.
+- `trusted-publisher-dropped` (+30): CI published the previous version, and a personal token
+  this one.
+- `remote-dependency` (+40): a release adds a dependency from git or a URL, whose code the
+  registry never sees, as in the @tanstack takeover of May 2026.
+- `new-package` (+15): the package first appeared less than 30 days before this version.
+  `publish-burst` does not count for such a package.
 - `disguised-file` (+30): a new `.js` file that is a program, binary data or a script written
   as character codes.
 
@@ -46,7 +52,9 @@ the score, the report format or exit-code policies; a patch version does not.
   4.7.2. Both passed at 20 to 40 points.
 - Install scripts in Python, Ruby, Perl, PHP, Deno and tsx are searched as text, and named
   in a warning when they are not in the package. They were skipped without a word.
-- The cache formats are version 5 (content) and 5 (registry): cached versions are read again.
+- `provenance-source-changed` also fires for a build from an unusual branch, or one started by
+  an event that outsiders can trigger. Valid provenance does not prove a clean release.
+- The cache formats are version 5 (content) and 6 (registry): cached versions are read again.
 
 ## [0.4.0] - 2026-12-22
 

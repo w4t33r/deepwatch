@@ -15,10 +15,15 @@ export interface HttpOptions {
   backoffMs?: number;
 }
 
+/** The longest wait a server can ask for with Retry-After. */
+const MAX_RETRY_AFTER_MS = 30_000;
+
 /**
- * Fetch and read the body with a per-attempt timeout. Retries network errors, 429 and
- * 5xx; other statuses fail at once. Every failure becomes a ServiceError; an HTTP failure
- * carries its status.
+ * Fetch and read the body with a per-attempt timeout. Retries network errors, a body cut
+ * off while it is read included, 429 and 5xx (after `Retry-After`, if the server sends
+ * one); other statuses fail at once. Every failure becomes a ServiceError; an HTTP failure
+ * carries its status. `read` throws a ServiceError or TooLargeError for a body it refuses:
+ * that is an answer, and is not retried.
  */
 async function fetchBody<T>(
   url: string,
@@ -33,22 +38,33 @@ async function fetchBody<T>(
 
   let lastError = '';
   let lastStatus: number | undefined;
+  let retryAfterMs = 0;
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    if (attempt > 1) await sleep(backoffMs * 2 ** (attempt - 2));
-    let res: Response;
+    if (attempt > 1) await sleep(Math.max(backoffMs * 2 ** (attempt - 2), retryAfterMs));
+    retryAfterMs = 0;
     try {
-      res = await doFetch(url, { ...init, signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000) });
+      const res = await doFetch(url, { ...init, signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000) });
+      if (accept(res.status)) return await read(res);
+      lastError = `HTTP ${res.status}`;
+      lastStatus = res.status;
+      retryAfterMs = retryAfter(res.headers.get('retry-after'));
+      // Not read: let go of the connection.
+      await res.body?.cancel().catch(() => {});
+      if (res.status !== 429 && res.status < 500) break;
     } catch (err) {
+      if (err instanceof ServiceError || err instanceof TooLargeError) throw err;
       lastError = (err as Error).message;
       lastStatus = undefined;
-      continue;
     }
-    if (accept(res.status)) return read(res);
-    lastError = `HTTP ${res.status}`;
-    lastStatus = res.status;
-    if (res.status !== 429 && res.status < 500) break;
   }
   throw new ServiceError(`${url}: ${lastError}`, lastStatus);
+}
+
+/** `Retry-After` in seconds or as a date, in milliseconds from now; 0 without a usable one. */
+export function retryAfter(header: string | null, now: number = Date.now()): number {
+  if (header === null) return 0;
+  const ms = /^\d+$/.test(header.trim()) ? Number(header) * 1000 : Date.parse(header) - now;
+  return Number.isNaN(ms) ? 0 : Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS);
 }
 
 /**
@@ -63,8 +79,9 @@ export function fetchJson(
   const headers = new Headers(init.headers);
   if (!headers.has('accept')) headers.set('accept', 'application/json');
   return fetchBody(url, { ...init, headers }, opts, async (res) => {
+    const text = await res.text();
     try {
-      return await res.json();
+      return JSON.parse(text) as unknown;
     } catch (err) {
       throw new ServiceError(`${url}: response is not valid JSON: ${(err as Error).message}`);
     }
@@ -89,20 +106,15 @@ export function fetchBytes(url: string, opts: HttpOptions = {}, maxBytes?: numbe
         throw new TooLargeError(`${url}: ${announced} bytes, more than ${maxBytes}`);
       }
     }
-    try {
-      if (maxBytes === undefined || !res.body) return new Uint8Array(await res.arrayBuffer());
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      for await (const chunk of res.body) {
-        total += chunk.length;
-        if (total > maxBytes) throw new TooLargeError(`${url}: more than ${maxBytes} bytes`);
-        chunks.push(chunk);
-      }
-      return new Uint8Array(Buffer.concat(chunks));
-    } catch (err) {
-      if (err instanceof TooLargeError) throw err;
-      throw new ServiceError(`${url}: download failed: ${(err as Error).message}`);
+    if (maxBytes === undefined || !res.body) return new Uint8Array(await res.arrayBuffer());
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for await (const chunk of res.body) {
+      total += chunk.length;
+      if (total > maxBytes) throw new TooLargeError(`${url}: more than ${maxBytes} bytes`);
+      chunks.push(chunk);
     }
+    return new Uint8Array(Buffer.concat(chunks));
   });
 }
 

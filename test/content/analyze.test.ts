@@ -87,8 +87,8 @@ describe('analyzeContents', () => {
 
     it('is flagged behind a wide gap, in the middle of a line or at its start', () => {
       for (const gap of [' '.repeat(600), '\t'.repeat(200), '\u00a0'.repeat(200)]) {
-        for (const start of ["require('./a');", '']) {
-          const [signal, ...rest] = signals(`// lib\n${start}${gap}${PAYLOAD}\n`, `// lib\n${start}\n`);
+        for (const [start, code] of [["require('./a');", PAYLOAD], ['', PAYLOAD.repeat(12)]] as const) {
+          const [signal, ...rest] = signals(`// lib\n${start}${gap}${code}\n`, `// lib\n${start}\n`);
           assert.equal(signal?.code, 'obfuscated-code');
           assert.equal(signal?.points, 30);
           assert.match(signal?.text ?? '', /new since 1\.0\.0: index\.js:2 "global\['_V'\].*" \(after \d00 spaces\)$/);
@@ -113,7 +113,7 @@ describe('analyzeContents', () => {
     it('is not what ordinary text has', () => {
       const flag = '\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}';
       const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}\u200d\u{1f466}\ufe0f';
-      for (const text of [`\ufeff${' '.repeat(100)}deep();`, `a();${' '.repeat(5000)}\n${' '.repeat(5000)}`, `a();${'\n'.repeat(500)}b();`, `'${flag.repeat(9)}${family.repeat(9)}'`]) {
+      for (const text of [`\ufeff${' '.repeat(100)}deep();`, `a();${' '.repeat(5000)}\n${' '.repeat(5000)}`, `a();${'\n'.repeat(500)}b();`, `a();\n${' '.repeat(204)}* deep, as Babel indents a comment\n`, `'${flag.repeat(9)}${family.repeat(9)}'`]) {
         assert.deepEqual(signals(text, ''), [], JSON.stringify(text.slice(0, 40)));
       }
       const hidden = `a();${' '.repeat(300)}b();`;

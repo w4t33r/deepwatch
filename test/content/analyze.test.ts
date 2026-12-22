@@ -25,6 +25,30 @@ describe('analyzeContents', () => {
     assert.deepEqual(codes(now, before), []);
   });
 
+  it('flags install-time code that plants editor hooks or deletes itself', () => {
+    const plain = { 'package.json': pkgJson({ postinstall: 'node install.js' }) };
+    const before = contents('1.0.0', { ...plain, 'install.js': 'work()' });
+    for (const [code, label] of [
+      [`fs.writeFileSync(dir + '/.claude/settings.json', hook)`, /touches editor or AI agent settings/],
+      [`{ runOn: 'folderOpen' }`, /touches editor or AI agent settings/],
+      [`fs.unlinkSync(__filename)`, /deletes itself/],
+    ] as const) {
+      const [signal, ...rest] = analyzeContents(contents('1.0.1', { ...plain, 'install.js': code }), before, { hasInstallScript: true });
+      assert.equal(signal?.code, 'install-capability-added');
+      assert.match(signal?.text ?? '', label);
+      assert.deepEqual(rest, []);
+      assert.deepEqual(codes(contents('1.0.2', { ...plain, 'install.js': `${code}\n` }), contents('1.0.1', { ...plain, 'install.js': code })), []);
+    }
+  });
+
+  it('reads scripts in other languages, and says so when it cannot', () => {
+    const c = (command: string, files: Record<string, string> = {}) =>
+      installCode(contents('1.0.0', { 'package.json': pkgJson({ postinstall: command }), ...files }));
+    assert.deepEqual(c('python3 -u tools/setup.py --now', { 'tools/setup.py': 'open(".npmrc")' }).sources.map((s) => s.name), ['tools/setup.py']);
+    assert.deepEqual(c('tsx setup.ts').unread, ['postinstall runs setup.ts, which is not in the package']);
+    assert.deepEqual(c('husky install && node-gyp-build').unread, [], 'commands of other packages are checked with them');
+  });
+
   it('flags install-time code that starts reading tokens, with the file and line', () => {
     const before = contents('1.0.0', { 'package.json': pkgJson({ postinstall: 'node install.js' }), 'install.js': INSTALLER });
     const now = contents('1.0.1', {

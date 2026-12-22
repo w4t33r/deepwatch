@@ -17,6 +17,7 @@ export type SignalCode =
   | 'manifest-mismatch'
   | 'install-capability-added'
   | 'obfuscated-code'
+  | 'risky-build-file'
   | 'new-binary'
   | 'content-integrity-mismatch'
   | 'public-name-clash'

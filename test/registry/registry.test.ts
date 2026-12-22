@@ -15,6 +15,7 @@ import {
   tarballUrl,
   type RegistryOptions,
 } from '../../src/registry/registry.ts';
+import { hijackSignals } from '../../src/registry/signals.ts';
 import type { LockedPackage } from '../../src/types.ts';
 import { fakeFetch, type Call, type Reply } from '../helpers/fake-fetch.ts';
 
@@ -106,10 +107,11 @@ describe('checkRegistry', () => {
   });
 
   it('keeps no personal data in the cache', async () => {
-    const opts = await options(registry(3).fetch);
+    const opts = await options(registry(24 * 10).fetch);
     await checkRegistry([pkg('victim', '1.0.1')], opts);
     const { readFile } = await import('node:fs/promises');
     const cache = await readFile(join(opts.cacheDir, 'registry.json'), 'utf8');
+    assert.match(cache, /node setup\.js/, 'the version is cached');
     assert.doesNotMatch(cache, /someone|example\.com|maintainers|_npmUser/);
   });
 
@@ -214,6 +216,57 @@ describe('checkRegistry', () => {
   });
 });
 
+describe('the registry cache', () => {
+  const HOUR = 3_600_000;
+  const UPLOADED = NOW.getTime() - 2 * HOUR;
+  /** victim@1.0.1 uploaded at UPLOADED, or on a registry that sends no Last-Modified. */
+  const live = (header = true) => {
+    const at = new Date(UPLOADED).toUTCString();
+    return registry(0, (c) => (c.method === 'HEAD' ? header ? { headers: { 'last-modified': at } } : {} : undefined));
+  };
+  const scanAt = async (days: number, fetch: typeof globalThis.fetch, cacheDir?: string, cooldownHours = 72) => {
+    const opts = { ...(await options(fetch, cacheDir)), now: new Date(NOW.getTime() + days * 24 * HOUR), cooldownHours };
+    const { facts } = await checkRegistry([pkg('victim', '1.0.1')], opts);
+    const got = facts.get('victim@1.0.1');
+    assert.ok(got);
+    return { got, codes: hijackSignals(got, opts.now, cooldownHours).map((s) => s.code), cacheDir: opts.cacheDir };
+  };
+
+  for (const header of [true, false]) {
+    it(`gives the verdict of a cold scan at any age (${header ? 'with' : 'without'} Last-Modified)`, async () => {
+      const { cacheDir } = await scanAt(0, live(header).fetch);
+      for (const days of [0, 2, 10, 20, 60, 61]) {
+        const warm = await scanAt(days, live(header).fetch, cacheDir);
+        const cold = await scanAt(days, live(header).fetch);
+        assert.deepEqual(warm.got, cold.got, `day ${days}`);
+        assert.equal(warm.codes.includes('new-install-script'), days < 30, `day ${days}`);
+      }
+    });
+  }
+
+  it('looks a cached version up again under a longer cooldown', async () => {
+    const { cacheDir, codes } = await scanAt(5, live().fetch);
+    assert.ok(!codes.includes('fresh'));
+    assert.ok((await scanAt(5, live().fetch, cacheDir, 240)).codes.includes('fresh'));
+  });
+
+  it('notices within a day that npm removed a cached version', async () => {
+    const { cacheDir } = await scanAt(5, live().fetch);
+    const gone = registry(0, (c) => (c.method === 'HEAD' ? { status: 404 } : undefined));
+    assert.deepEqual((await scanAt(5.5, gone.fetch, cacheDir)).codes, ['new-install-script', 'provenance-dropped', 'size-jump']);
+    assert.equal(gone.calls.length, 0, 'checked less than a day ago');
+    assert.deepEqual((await scanAt(6, gone.fetch, cacheDir)).codes, ['removed']);
+  });
+
+  it('re-checks a cached version with one HEAD a day', async () => {
+    const { cacheDir } = await scanAt(5, live().fetch);
+    const next = live();
+    await scanAt(7, next.fetch, cacheDir);
+    await scanAt(7.5, next.fetch, cacheDir);
+    assert.deepEqual(next.calls.map((c) => c.method), ['HEAD']);
+  });
+});
+
 describe('takeover facts', () => {
   const ATTEST = `${NPM}/-/npm/v1/attestations`;
   /** An npm attestations document with SLSA v1 provenance built by `repo` and `workflow`. */
@@ -278,11 +331,12 @@ describe('takeover facts', () => {
 
   it('keeps no publisher names or e-mails in the cache', async () => {
     const opts = await options(lib().fetch);
-    await checkRegistry([pkg('lib', '1.0.1')], opts);
+    const { facts } = await checkRegistry([pkg('lib', '1.0.1')], opts);
     const { readFile } = await import('node:fs/promises');
     const cache = await readFile(join(opts.cacheDir, 'registry.json'), 'utf8');
-    assert.doesNotMatch(cache, /alice|mallory|example\.com|_npmUser/);
-    assert.match(cache, /"newPublisher":true/);
+    const kept = cache + JSON.stringify([...facts]);
+    assert.doesNotMatch(kept, /alice|mallory|example\.com|_npmUser/);
+    assert.match(kept, /"newPublisher":true/);
   });
 
   it('fetches attestations only from the same registry, and reads a 404 as no source', async () => {

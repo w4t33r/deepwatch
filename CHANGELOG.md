@@ -34,6 +34,10 @@ the score, the report format or exit-code policies; a patch version does not.
   this one.
 - `remote-dependency` (+40): a release adds a dependency from git or a URL, whose code the
   registry never sees, as in the @tanstack takeover of May 2026.
+- `bin-shadows-command` (+60): a package installs a command named `node`, `npm`, `git` or the
+  like, which `npm run` then starts instead of the real one. No install script is needed.
+  Checked offline for npm, Bun and Yarn 2+ lockfiles, and through the registry for recent
+  versions in pnpm and Yarn 1 ones.
 - `new-package` (+15): the package first appeared less than 30 days before this version.
   `publish-burst` does not count for such a package.
 - `disguised-file` (+30): a new `.js` file that is a program, binary data or a script written
@@ -54,7 +58,7 @@ the score, the report format or exit-code policies; a patch version does not.
   in a warning when they are not in the package. They were skipped without a word.
 - `provenance-source-changed` also fires for a build from an unusual branch, or one started by
   an event that outsiders can trigger. Valid provenance does not prove a clean release.
-- The cache formats are version 5 (content) and 6 (registry): cached versions are read again.
+- The cache formats are version 5 (content) and 7 (registry): cached versions are read again.
 
 ## [0.4.0] - 2026-12-22
 

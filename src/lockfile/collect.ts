@@ -14,6 +14,8 @@ export interface Entry {
   hasInstallScript?: boolean;
   /** Shipped inside its parent's tarball (npm `inBundle`): no URL or integrity of its own. */
   bundled?: boolean;
+  /** Commands it installs, where the format records them (npm, Bun, Yarn 2+). */
+  bin?: string[];
 }
 
 /** What a parser reads from a lockfile. */

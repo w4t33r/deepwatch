@@ -14,6 +14,7 @@ export type SignalCode =
   | 'trusted-publisher-dropped'
   | 'remote-dependency'
   | 'new-package'
+  | 'bin-shadows-command'
   | 'risky-install-script'
   | 'dormant-revived'
   | 'publish-burst'

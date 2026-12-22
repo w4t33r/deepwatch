@@ -223,6 +223,22 @@ describe('inspect and scan', () => {
     assert.deepEqual((await run('lodahs@1.0.0', old())).finding?.signals.map((s) => s.code), ['typosquat'], 'without a lockfile');
   });
 
+  it('agree on a command over a known one, at any age and counted once', async () => {
+    const bin = { node: 'x.js' };
+    for (const age of [3, 24 * 10, 24 * 400]) {
+      const net = () => registry(3, (c) => {
+        if (!c.url.includes('/tool')) return undefined;
+        const uploaded = hoursAgo(age);
+        if (c.method === 'HEAD') return { headers: { 'last-modified': uploaded.toUTCString() } };
+        if (c.url.endsWith('.tgz')) return { status: 404 };
+        return { body: { versions: { '1.0.0': { version: '1.0.0', bin, dist: {} } }, time: { '1.0.0': uploaded.toISOString() } } };
+      });
+      const packages = { '': { dependencies: { tool: '^1.0.0' } }, 'node_modules/tool': { ...locked('tool', '1.0.0'), bin } };
+      const codes = await both('tool@1.0.0', packages, '', net);
+      assert.equal(codes.filter((c) => c === 'bin-shadows-command').length, 1, `${age} hours`);
+    }
+  });
+
   it('agree on accepted risk', async () => {
     const accepted = { package: 'lib@1.0.1', reason: 'reviewed', expires: '2027-01-01' };
     const codes = (await run('lib@1.0.1', registry(3))).finding?.signals.map((s) => s.code) ?? [];

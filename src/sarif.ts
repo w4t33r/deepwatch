@@ -37,6 +37,7 @@ const RULES: Record<SignalCode, { title: string; severity: number }> = {
   'risky-install-script': { title: 'Risky install command', severity: 7.5 },
   'dormant-revived': { title: 'Release after a long silence', severity: 5 },
   'trusted-publisher-dropped': { title: 'Published by hand instead of by CI', severity: 7.5 },
+  'bin-shadows-command': { title: 'Package replaces a system command in npm scripts', severity: 8.5 },
   'remote-dependency': { title: 'New dependency from outside the registry', severity: 8 },
   'new-package': { title: 'Package published for the first time days ago', severity: 4 },
   'publish-burst': { title: 'Several releases at once', severity: 4 },

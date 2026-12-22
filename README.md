@@ -220,7 +220,7 @@ run (the rest are named in a warning), and a tarball over 32 MB is skipped.
 | The tarball does not match the lockfile's integrity hash | +60 |
 | The `package.json` inside the tarball has install scripts or dependencies the registry metadata does not show (npm runs the tarball's scripts) | +50 |
 | Code run at install time newly reads tokens or credentials (`.npmrc`, `NPM_TOKEN`, `~/.ssh`, all of `process.env`), evaluates decoded code, or starts to both run commands and use the network | +40 |
-| A new or changed file with javascript-obfuscator names (`_0x1a2b`) | +30 |
+| A new or changed file with obfuscated code: javascript-obfuscator names (`_0x1a2b`), code pushed out of sight behind 150 or more spaces (at the start of a line, only a long line), or 16 or more invisible Unicode characters in a row | +30 |
 | A new executable (ELF, Mach-O, Windows PE) | +25 |
 
 Code run at install time is what the install hooks name (`node install.js`,

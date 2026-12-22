@@ -7,6 +7,13 @@ the score, the report format or exit-code policies; a patch version does not.
 
 ## [Unreleased]
 
+### Changed
+
+- Code hidden from a reader counts as obfuscated (`obfuscated-code`, +30): code that
+  follows 150 or more spaces on its line (after nothing but indentation, only a long line), as in the @react-native-aria takeover of June
+  2025, and data in runs of invisible Unicode characters, as in @aifabrix/miso-client
+  4.7.2. Both passed at 20 to 40 points. The content cache format is version 3.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

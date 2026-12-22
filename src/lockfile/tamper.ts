@@ -320,21 +320,14 @@ export function npmrcRegistries(
   return { urls, problems, scopes };
 }
 
-/**
- * Dependency specs from the package.json next to the lockfile. Yarn 1 records no specs of
- * the project itself, and for the other formats it changes nothing. No package.json, or one
- * that cannot be read, gives none (with a warning for the latter).
- */
-export async function manifestSpecs(lockfile: string, warnings: string[]): Promise<string[]> {
-  return (await manifestDeps(lockfile, warnings)).specs;
-}
-
 /** Workspace folders read at most: the patterns come from the repository being checked. */
 const MAX_WORKSPACES = 1000;
 
 /**
  * Dependency specs and names (real names behind npm aliases) of the package.json next to
  * the lockfile and of its `workspaces`, plus the specs of its overrides and resolutions.
+ * Yarn 1 records none of these itself. No package.json gives none; one that cannot be read
+ * gives none and a warning.
  */
 export async function manifestDeps(
   lockfile: string,

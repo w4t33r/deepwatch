@@ -15,7 +15,7 @@ import {
   allowedRegistries,
   DEFAULT_REGISTRIES,
   lockfileSignals,
-  manifestSpecs,
+  manifestDeps,
   namesPackage,
   npmrcRegistries,
 } from '../../src/lockfile/tamper.ts';
@@ -339,7 +339,9 @@ describe('allowedRegistries', () => {
   });
 });
 
-describe('manifestSpecs', () => {
+describe('manifestDeps', () => {
+  const manifestSpecs = async (lockfile: string, warnings: string[]) => (await manifestDeps(lockfile, warnings)).specs;
+
   it('reads the dependency specs of the package.json next to the lockfile', async () => {
     const dir = await tempDir();
     const warnings: string[] = [];

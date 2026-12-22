@@ -12,9 +12,8 @@ import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from '.
 import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
-import { TYPOSQUAT_POINTS, typosquatOf } from './registry/typosquat.ts';
+import { typosquatSignal } from './registry/typosquat.ts';
 import { buildFindings, type FailOn, type Finding } from './score.ts';
-import { clean } from './text.ts';
 import type { Env, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -136,12 +135,11 @@ export async function scan(opts: ScanOptions): Promise<Report> {
     f.previous ? (f.current?.dependencies ?? []).filter((d) => !f.previous?.dependencies?.includes(d)) : [],
   );
   for (const name of new Set([...parsed.directNames, ...manifest.names, ...added])) {
-    const squat = typosquatOf(name);
+    const squat = typosquatSignal(name);
     if (!squat) continue;
     for (const p of registry.filter((r) => r.name === name)) {
       const id = `${p.name}@${p.version}`;
-      const text = `name looks like the popular ${clean(squat.target, 60)} (${squat.how})`;
-      signals.set(id, [...(signals.get(id) ?? []), { code: 'typosquat', text, points: TYPOSQUAT_POINTS }]);
+      signals.set(id, [...(signals.get(id) ?? []), squat]);
     }
   }
 

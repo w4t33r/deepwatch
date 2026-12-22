@@ -267,11 +267,12 @@ versions, whether the publisher is a new npm account (the name is not shown), an
 deprecation. Then the OSV advisories, the score and, if it fails, what to do.
 
 Unlike a scan, these registry facts have no age limits, but the score and the exit code
-are the ones a scan would give: `inspect` exits `1` when the version meets `--fail-on`.
-With `--lockfile <file>` it also lists the package's entries in that lockfile and checks
-them for tampering; a URL from the lockfile is never requested. `--registry <url>` asks
-another registry than npmjs. `--json`, `--offline`, `--cache-dir`, `--cooldown` and
-`--osv-url` work as for `scan`.
+are the ones a scan would give, typosquatting and dependency confusion included (the
+latter with `--registry <url>` or a `--lockfile` that names the private registry):
+`inspect` exits `1` when the version meets `--fail-on`. With `--lockfile <file>` it also
+lists the package's entries in that lockfile and checks them for tampering; a URL from
+the lockfile is never requested. `--registry <url>` asks another registry than npmjs.
+`--json`, `--offline`, `--cache-dir`, `--cooldown` and `--osv-url` work as for `scan`.
 
 ## Lockfile checks
 

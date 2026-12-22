@@ -19,3 +19,8 @@ export class ServiceError extends Error {
     this.status = status;
   }
 }
+
+/** A service answered, but not with JSON. */
+export class NotJsonError extends ServiceError {
+  override name = 'NotJsonError';
+}

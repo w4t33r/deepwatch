@@ -436,6 +436,20 @@ describe('takeover facts', () => {
     assert.equal(facts.get('lib@1.0.1')?.current?.provenanceSource, undefined);
     assert.equal(facts.get('lib@1.0.1')?.previous?.provenanceSource, undefined);
   });
+
+  it('warns about a broken attestation instead of failing the scan, and asks again next time', async () => {
+    const { fetch, calls } = lib((c) => {
+      if (c.method === 'HEAD') return { headers: { 'last-modified': hoursAgo(24 * 10) } };
+      return c.url === `${ATTEST}/lib@1.0.1` ? { raw: 'OK\n' } : undefined;
+    });
+    const opts = await options(fetch);
+    for (const run of [1, 2]) {
+      const { facts, warnings } = await checkRegistry([pkg('lib', '1.0.1')], opts);
+      assert.equal(facts.get('lib@1.0.1')?.current?.provenanceSource, undefined);
+      assert.match(warnings.join(), /provenance not compared for 1 package\(s\).*: lib@1\.0\.1/);
+      assert.equal(calls.filter((c) => c.url === `${ATTEST}/lib@1.0.1`).length, run);
+    }
+  });
 });
 
 describe('revival, burst and install script facts', () => {

@@ -68,6 +68,12 @@ the hijack points, the report format or exit-code policies; a patch version does
   an event that outsiders can trigger. Valid provenance does not prove a clean release.
 - The cache formats are version 5 (content) and 7 (registry): cached versions are read again.
 
+### Fixed
+
+- A scan no longer ends with exit code 2 when npm serves a broken provenance attestation, as
+  it does for chart.js 4.6.2 (`OK` instead of JSON). A warning says that the provenance of
+  that package was not compared.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

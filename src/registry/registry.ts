@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { InputError, ServiceError } from '../errors.ts';
+import { InputError, NotJsonError, ServiceError } from '../errors.ts';
 import { fetchHead, fetchJson, type HttpOptions } from '../http.ts';
 import { binCommands, shadowedCommands } from '../lockfile/bin.ts';
 import { isRemoteSpec } from '../lockfile/spec.ts';
@@ -26,6 +26,8 @@ export interface VersionFacts {
   shadows?: string[];
   /** Where the provenance says it was built. Read only when both versions have provenance. */
   provenanceSource?: ProvenanceSource;
+  /** The registry serves something else than an attestation at its address: the source is unknown. */
+  provenanceBroken?: boolean;
 }
 
 /** The repository and workflow a provenance attestation names, e.g. github.com/o/r. */
@@ -196,7 +198,8 @@ export async function checkRegistry(
         }
         const judged = judge(found);
         facts.set(id, judged);
-        if (!found.removed && !isFresh(found)) {
+        // A broken attestation is asked for again: npm may repair it.
+        if (!found.removed && !isFresh(found) && !hasBrokenProvenance(found)) {
           cache.entries[tarball] = { checkedAt: opts.now.toISOString(), facts: judged };
         }
       } catch (err) {
@@ -214,7 +217,15 @@ export async function checkRegistry(
   const warnings = [...problems].map(
     ([kind, ids]) => `registry check skipped for ${ids.length} package(s), ${kind}: ${ids.join(', ')}`,
   );
+  const broken = [...facts].filter(([, f]) => hasBrokenProvenance(f)).map(([id]) => id);
+  if (broken.length > 0) {
+    warnings.push(`provenance not compared for ${broken.length} package(s), the registry serves a broken attestation: ${broken.join(', ')}`);
+  }
   return { facts, warnings };
+}
+
+function hasBrokenProvenance(f: RegistryFacts): boolean {
+  return f.current?.provenanceBroken === true || f.previous?.provenanceBroken === true;
 }
 
 /** Milliseconds since the upload; NaN when the registry gave no date. */
@@ -365,8 +376,12 @@ export async function lookup(
       current.provenance ? provenanceSource(versions[pkg.version], base, opts) : undefined,
       previous?.provenance ? provenanceSource(versions[previous.version], base, opts) : undefined,
     ]);
-    if (now) current.provenanceSource = now;
-    if (before && previous) previous.provenanceSource = before;
+    if (now === 'broken') current.provenanceBroken = true;
+    else if (now) current.provenanceSource = now;
+    if (previous) {
+      if (before === 'broken') previous.provenanceBroken = true;
+      else if (before) previous.provenanceSource = before;
+    }
   }
 
   if (current.hasInstallScript) {
@@ -567,20 +582,23 @@ export function isFirstByPublisher(full: unknown, version: string): boolean {
 
 /**
  * The source a version's provenance names, from the attestations the registry links to.
- * Only a URL on the same registry is fetched. A 4xx answer means no source. This reads
+ * Only a URL on the same registry is fetched. A 4xx answer means no source, and a body
+ * that is not JSON is marked: npm has served `OK` for chart.js 4.6.2, and one broken
+ * attestation must not leave the whole scan without a verdict. This reads
  * what the attestation says; it does not verify its signature.
  */
 async function provenanceSource(
   raw: unknown,
   base: string,
   opts: RegistryOptions,
-): Promise<ProvenanceSource | undefined> {
+): Promise<ProvenanceSource | 'broken' | undefined> {
   const dist = isObject(raw) && isObject(raw['dist']) ? raw['dist'] : {};
   const url = isObject(dist['attestations']) ? dist['attestations']['url'] : undefined;
   if (typeof url !== 'string' || !sameOrigin(url, base)) return undefined;
   try {
     return readProvenance(await fetchJson(url, {}, opts.http));
   } catch (err) {
+    if (err instanceof NotJsonError) return 'broken';
     if (err instanceof ServiceError && err.status !== undefined && err.status < 500) return undefined;
     throw err;
   }

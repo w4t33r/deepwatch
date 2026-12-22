@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { ServiceError } from './errors.ts';
+import { NotJsonError, ServiceError } from './errors.ts';
 
 export type FetchFn = typeof fetch;
 
@@ -83,7 +83,7 @@ export function fetchJson(
     try {
       return JSON.parse(text) as unknown;
     } catch (err) {
-      throw new ServiceError(`${url}: response is not valid JSON: ${(err as Error).message}`);
+      throw new NotJsonError(`${url}: response is not valid JSON: ${(err as Error).message}`);
     }
   });
 }

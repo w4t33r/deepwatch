@@ -57,6 +57,8 @@ const OBFUSCATOR_MIN = 20;
  */
 const GAP_START = /(?<![^\S\r\n])[^\S\r\n]{150}/g;
 const NOT_SPACE = /[\S\r\n]/g;
+/** Bundlers indent short lines that deep (eslint-plugin-import): at the start of a line, only a long one counts. */
+const INDENTED_MIN = 500;
 /**
  * Characters that show nothing: zero-width ones, variation selectors, tags, Hangul
  * fillers. Text has a few (an emoji has one or two, a flag six); a long run is data,
@@ -191,14 +193,19 @@ function obfuscation(file: string, text: string): Map<string, Evidence> {
   return out;
 }
 
-/** The first run of 150 spaces or more that has code after it on the same line. */
+/** The first run of 150 spaces or more between code, or before a long line of it. */
 function wideGap(text: string): { start: number; end: number } | undefined {
   GAP_START.lastIndex = 0;
   for (let m = GAP_START.exec(text); m; m = GAP_START.exec(text)) {
     NOT_SPACE.lastIndex = GAP_START.lastIndex;
     const next = NOT_SPACE.exec(text);
     if (!next) return undefined;
-    if (next[0] !== '\n' && next[0] !== '\r') return { start: m.index, end: next.index };
+    const before = text[m.index - 1];
+    const indent = before === undefined || before === '\n' || before === '\r';
+    const code = text.slice(next.index, next.index + INDENTED_MIN);
+    if (indent ? code.length === INDENTED_MIN && !/[\r\n]/.test(code) : !/^[\r\n]/.test(code)) {
+      return { start: m.index, end: next.index };
+    }
     GAP_START.lastIndex = next.index;
   }
   return undefined;

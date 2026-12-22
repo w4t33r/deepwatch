@@ -117,7 +117,7 @@ with exit code `2` rather than risk a package going unread.
 | `--csv <file>` | one row per flagged package |
 | `--offline` | KEV and EPSS from the cache only; OSV and the registry are still queried |
 | `--no-content` | do not download suspicious tarballs to compare their contents |
-| `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default `.deepwatch-cache` |
+| `--cache-dir <dir>` | cache for KEV, EPSS and registry facts, default the user's cache folder (see [Data sources and cache](#data-sources-and-cache)) |
 | `--osv-url <url>` | OSV API base, default `https://api.osv.dev` |
 
 Exit codes: `0` pass, `1` at least one finding meets `--fail-on`, `2` error (bad
@@ -379,7 +379,7 @@ In GitHub Actions:
     node-version: '24'
 - uses: actions/cache@v6
   with:
-    path: .deepwatch-cache
+    path: ~/.cache/deepwatch
     key: deepwatch-${{ github.run_id }}
     restore-keys: deepwatch-
 - run: npx deepwatch-cli@0.3.0 scan --json report.json
@@ -413,10 +413,15 @@ annotations on outside GitHub Actions.
 | Hijack signals | npm registry metadata | tarball `HEAD`, abbreviated and full packument, provenance attestations, cached in `registry.json` |
 | Package contents | the tarballs of suspicious versions and of the version before each | verdicts cached in `content.json` |
 
-KEV and EPSS are kept in `.deepwatch-cache/` (about 8 MB) and re-downloaded after
-24 hours. A download is checked before it replaces the cache; if it fails, the old
-cache is used and the report says so. KEV/EPSS are loaded only when an advisory has
-a CVE, so a clean lockfile needs no cache at all.
+The cache is `$XDG_CACHE_HOME/deepwatch` or `~/.cache/deepwatch` on Linux,
+`~/Library/Caches/deepwatch` on macOS and `%LOCALAPPDATA%\deepwatch\Cache` on Windows.
+deepwatch trusts what it finds there, so with `--cache-dir` do not point it at a folder
+that a pull request can change: a committed cache could call a malicious version checked.
+
+KEV and EPSS (about 8 MB) are re-downloaded after 24 hours. A download is checked before
+it replaces the cache; if it fails, the old cache is used and the report says so.
+KEV/EPSS are loaded only when an advisory has a CVE, so a clean lockfile needs no cache
+at all.
 
 ## Planned
 

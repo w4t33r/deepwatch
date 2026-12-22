@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -311,6 +311,34 @@ describe('deepwatch scan', () => {
       'score,failing,package,version,dev,malicious,kev,max_epss,severity,fix,advisories,reasons,hijack_score,signals,introduced_by',
     );
     assert.equal(lines.length, 4);
+  });
+
+  it('keeps the cache out of the scanned folder, and ignores one left there', async () => {
+    const [cwd, xdg] = [await tempDir(), await tempDir()];
+    const cached = `${NPM}/left-pad/-/left-pad-1.3.0.tgz`;
+    await mkdir(join(cwd, '.deepwatch-cache'));
+    await writeFile(join(cwd, '.deepwatch-cache/registry.json'), JSON.stringify({
+      v: 4,
+      entries: { [cached]: { checkedAt: '2026-12-20T12:59:00Z', facts: { uploadedAt: '2020-01-01T00:00:00.000Z', old: true } } },
+    }));
+    const net = network();
+    const err: string[] = [];
+    const back = process.cwd();
+    process.chdir(cwd);
+    try {
+      await main(['scan', LOCK, '--osv-url', OSV], { stdout: () => {}, stderr: (s) => err.push(s) }, {
+        http: { fetch: net.fetch, attempts: 1, backoffMs: 0 },
+        kevUrls: [KEV],
+        epssBaseUrl: EPSS,
+        now: () => new Date('2026-12-20T13:00:00Z'),
+        env: { XDG_CACHE_HOME: xdg, LOCALAPPDATA: xdg },
+      });
+    } finally {
+      process.chdir(back);
+    }
+    assert.match(err.join(''), /warning: \.deepwatch-cache in this folder is no longer used/);
+    assert.ok(net.calls.some((c) => c.method === 'HEAD' && c.url === cached), 'the committed cache is not read');
+    assert.equal((await readdir(xdg)).length > 0 || process.platform === 'darwin', true);
   });
 
   it('exits 2 when OSV is down', async () => {

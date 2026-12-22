@@ -81,6 +81,8 @@ Pipeline: `cli.ts` → `main.ts` → `scan.ts` → `report.ts`
 - Each `Signal` carries a stable `code` (`SignalCode` in `types.ts`). The report and tools key off it, so don't rename codes. The `lockfile-` prefix has meaning: it decides the summary counts (`scan.ts`) and the action kind (`actions.ts`). A new code also goes into `URL_CODES` (`lockfile/tamper.ts`) if it is about a URL that must not be fetched, or `CONTENT_CODES` (`inspect.ts`) if it comes from the content check.
 - When changing points, policies, options or the report shape, update the matching tables in `README.md` (Options, Score, Hijack signals, Package contents, Lockfile checks, Typosquatting, Dependency confusion) and `USAGE` in `main.ts`, and add an entry under `[Unreleased]` in `CHANGELOG.md`. Before 1.0, only a minor version may change the score, the report format or `--fail-on` policies; a patch version must not.
 
+- The default cache folder is the user's (`cache-dir.ts`), never the scanned repository: cached verdicts are trusted, so a cache committed in a pull request would hide findings.
+
 ## Tests
 
 `node:test` with `node:assert/strict`. No test touches the network. HTTP goes through `test/helpers/fake-fetch.ts` (`fakeFetch(handler)` records `calls`), passed via `HttpOptions.fetch` or `Deps.http`. Use `attempts: 1, backoffMs: 0` to avoid retry delays. OSV responses are recorded in `test/fixtures/osv/`, and lockfile samples for every format are in `test/fixtures/lockfiles/`. `test/main.test.ts` shows the full offline CLI harness: a fixed `now`, and a temp `--cache-dir` per run.

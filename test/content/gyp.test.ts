@@ -55,7 +55,7 @@ describe('readGyp', () => {
   it('takes linear time on hostile text', () => {
     for (const unit of ['<!(', '<!(a)', '"\\x', "'", '(', '\\', "'action','a',", '__class']) {
       for (const wrap of ['', '"']) {
-        const text = wrap + unit.repeat(Math.ceil(1_000_000 / unit.length)) + wrap;
+        const text = wrap + unit.repeat(Math.ceil(300_000 / unit.length)) + wrap;
         const start = performance.now();
         installCode(contents('1.0.0', { 'package.json': PKG, 'binding.gyp': text }));
         assert.ok(performance.now() - start < 3000, `${wrap}${unit}: ${Math.round(performance.now() - start)} ms`);

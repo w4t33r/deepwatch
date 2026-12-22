@@ -80,7 +80,8 @@ the lockfile, so they are safe to paste. `via` names the direct dependencies of 
 project that a package comes in through (or says it is one), from the lockfile's
 dependency graph, so the advice says which of your own dependencies to upgrade, or to
 override the package in. The JSON report has them as `introducedBy` (at most 5, with
-`introducedByCount`), the CSV as `introduced_by`. Yarn 1 records no roots of its own:
+`introducedByCount`), the CSV as `introduced_by`. For a failing package the JSON also has
+`introducedPath`, the shortest chain from a direct dependency down to it. Yarn 1 records no roots of its own:
 there they come from the `package.json` next to the lockfile.
 
 In a terminal, failing rows, the action block and the verdict are colored. `NO_COLOR`
@@ -396,8 +397,9 @@ shows it:
 - an annotation per finding, on its line of the lockfile (for a tampered entry, the
   line with the URL): an error with what to do for each one that meets `--fail-on`, a
   warning for the rest, at most 10 of each (GitHub's limit for a step);
-- a step summary (`$GITHUB_STEP_SUMMARY`): the verdict, `ACTION REQUIRED`, the findings
-  and the warnings.
+- a step summary (`$GITHUB_STEP_SUMMARY`): the verdict, `ACTION REQUIRED`, a diagram of
+  how each failing package gets into the project (at most 10, the shortest way to each),
+  the findings and the warnings.
 
 Annotations go to stderr, so `--json -` stays valid JSON. Text from the lockfile, the
 registry and advisories is escaped: it cannot start a workflow command or put links,

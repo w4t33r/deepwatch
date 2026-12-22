@@ -6,7 +6,7 @@ import { InputError } from './errors.ts';
 import type { HttpOptions } from './http.ts';
 import { loadIntel, type Intel } from './intel/cache.ts';
 import { parseLockfile, rejectUnreadable } from './lockfile/index.ts';
-import { INTRODUCED_MAX, introducedBy } from './lockfile/introduced.ts';
+import { INTRODUCED_MAX, introducedBy, shortestPaths } from './lockfile/introduced.ts';
 import { LineFinder } from './lockfile/locate.ts';
 import { allowedRegistries, isUrlSignal, lockfileSignals, manifestDeps } from './lockfile/tamper.ts';
 import { checkConfusion } from './registry/confusion.ts';
@@ -177,13 +177,17 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
   const lines = new LineFinder(text);
   // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
-  const via = introducedBy(parsed, manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]));
+  const extraRoots = manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]);
+  const via = introducedBy(parsed, extraRoots);
+  const paths = shortestPaths(parsed, findings.filter((f) => f.failing).map((f) => `${f.name}@${f.version}`), extraRoots);
   for (const f of findings) {
     const direct = via.get(`${f.name}@${f.version}`);
     if (direct) {
       f.introducedBy = direct.slice(0, INTRODUCED_MAX);
       f.introducedByCount = direct.length;
     }
+    const path = paths.get(`${f.name}@${f.version}`);
+    if (path) f.introducedPath = path;
     const previous = facts.facts.get(`${f.name}@${f.version}`)?.previous?.version;
     if (previous !== undefined) f.previous = previous;
     const line = lines.line(f.paths[0], f.signals.flatMap((s) => s.url ?? []));

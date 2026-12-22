@@ -1,9 +1,9 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 import { ACTION_LABELS, actionFor, planActions, type Action } from './actions.ts';
-import { allowedText, summaryLine } from './report.ts';
+import { allowedText, badge, percent, ratingText, signalText, summaryLine } from './report.ts';
 import type { Report } from './scan.ts';
-import type { Finding, Reason } from './score.ts';
+import type { Finding } from './score.ts';
 import { clean } from './text.ts';
 
 /**
@@ -30,7 +30,7 @@ export interface Annotations {
 
 /**
  * One annotation per finding, on its lockfile line when known: `::error` for those that
- * meet --fail-on, `::warning` for the rest, highest score first. `workspace` is the
+ * meet --fail-on, `::warning` for the rest, most serious first. `workspace` is the
  * repository root (GITHUB_WORKSPACE), which annotation paths are relative to; a lockfile
  * outside it gets annotations without a file.
  */
@@ -39,7 +39,7 @@ export function annotations(report: Report, workspace: string, cwd: string): Ann
   const errors = report.findings.filter((f) => f.failing);
   const warnings = report.findings.filter((f) => !f.failing);
   const lines = [
-    ...errors.slice(0, ANNOTATION_LIMIT).map((f) => errorAnnotation(f, report.lockfile, file)),
+    ...errors.slice(0, ANNOTATION_LIMIT).map((f) => errorAnnotation(f, report, file)),
     ...warnings.slice(0, ANNOTATION_LIMIT).map((f) => warningAnnotation(f, file)),
   ];
   return { lines, leftOut: report.findings.length - lines.length };
@@ -51,17 +51,17 @@ export function repoPath(lockfile: string, workspace: string, cwd: string): stri
   return rel === '' || rel.startsWith('..') || isAbsolute(rel) ? undefined : rel.split(sep).join('/');
 }
 
-function errorAnnotation(f: Finding, lockfile: string, file: string | undefined): string {
-  const a = actionFor(f, lockfile);
+function errorAnnotation(f: Finding, report: Report, file: string | undefined): string {
+  const a = actionFor(f, report);
   const message = [...(a.via ? [`Via: ${a.via}`] : []), ...a.why, 'What to do:', ...a.steps.map((s, i) => `${i + 1}. ${s}`)].join('\n');
   return command('error', { file, line: f.line, title: `deepwatch: ${ACTION_LABELS[a.kind]} ${a.pkg}` }, message);
 }
 
 function warningAnnotation(f: Finding, file: string | undefined): string {
-  const why = [...f.signals, ...f.reasons].map((r) => clean(reason(r)));
+  const why = [...f.signals.map(signalText), ...f.advisories.map((a) => `${a.id}: ${ratingText(a)}`)].map((t) => clean(t));
   const fix = f.fix ? [`Fix: upgrade to ${clean(f.fix, 40)}.`] : [];
   const pkg = clean(`${f.name}@${f.version}${f.dev ? ' (dev)' : ''}`, 80);
-  const title = `deepwatch: score ${f.score} ${pkg}`;
+  const title = `deepwatch: ${pkg}, ${badge(f)}`;
   return command('warning', { file, line: f.line, title }, [...why, ...allowedText(f), ...fix].join('\n'));
 }
 
@@ -107,16 +107,18 @@ export function stepSummary(report: Report, leftOut = 0): string {
       '',
       '### Findings',
       '',
-      '| | Score | Package | Fix | Advisories | Why |',
-      '| --- | ---: | --- | --- | ---: | --- |',
+      '| | Package | CVSS | EPSS | KEV | Hijack score | Fix | Why |',
+      '| --- | --- | ---: | ---: | --- | ---: | --- | --- |',
       ...report.findings.slice(0, TABLE_LIMIT).map((f) =>
         [
           f.failing ? '**!**' : '',
-          String(f.score),
           `${code(`${f.name}@${f.version}`, true)}${f.dev ? ' (dev)' : ''}`,
+          f.malicious || f.cvss === undefined ? '-' : f.cvss.toFixed(1),
+          f.malicious || f.epss === undefined ? '-' : percent(f.epss),
+          f.kev ? 'yes' : '-',
+          f.hijackScore > 0 ? String(f.hijackScore) : '-',
           f.fix ? code(f.fix, true) : f.malicious ? 'remove' : '-',
-          String(f.advisories.length),
-          md([...[...f.signals, ...f.reasons].map(reason), ...allowedText(f)].join('; ')),
+          md([...f.signals.map(signalText), ...advisoryText(f), ...allowedText(f)].join('; ')),
         ].join(' | '),
       ).map((row) => `| ${row} |`),
     );
@@ -153,8 +155,8 @@ export function diagram(report: Report): string[] {
     nodes.set(id, n);
     const f = byId.get(id);
     const label = [mermaid(clean(id, 60))];
-    if (f?.failing) label.push(`${ACTION_LABELS[actionFor(f, report.lockfile).kind]}, score ${f.score}`);
-    else if (f) label.push(`score ${f.score}`);
+    if (f?.failing) label.push([ACTION_LABELS[actionFor(f, report).kind], ...(f.malicious ? [] : [badge(f)])].join(', '));
+    else if (f) label.push(badge(f));
     lines.add(`  ${n}["${label.join('<br/>')}"]`);
     if (f?.failing) failing.push(n);
     return n;
@@ -220,8 +222,12 @@ function step(text: string): string {
   return m ? `${md(m[1] as string)} ${code(m[2] as string)}` : md(text);
 }
 
-function reason(r: Reason): string {
-  return r.points === 0 ? r.text : `${r.text} ${r.points > 0 ? '+' : ''}${r.points}`;
+/** The most serious advisory of a finding, and how many more it has. */
+function advisoryText(f: Finding): string[] {
+  const [top] = f.advisories;
+  if (!top) return [];
+  const more = f.advisories.length - 1;
+  return [`${top.id}${top.summary ? `: ${clean(top.summary, 80)}` : ''}${more > 0 ? ` and ${more} more` : ''}`];
 }
 
 /**

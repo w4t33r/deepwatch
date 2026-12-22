@@ -15,7 +15,7 @@ import { checkConfusion } from './registry/confusion.ts';
 import { checkRegistry, tarballUrl } from './registry/registry.ts';
 import { hijackSignals } from './registry/signals.ts';
 import { typosquatSignal } from './registry/typosquat.ts';
-import { buildFindings, type FailOn, type Finding } from './score.ts';
+import { buildFindings, unjudged, type FailOn, type Finding } from './score.ts';
 import type { Env, LockedPackage, Signal } from './types.ts';
 import { VERSION } from './version.ts';
 
@@ -202,6 +202,7 @@ export async function scan(opts: ScanOptions): Promise<Report> {
   const findings = buildFindings(pkgs, osv.byPackage, osv.advisories, intel, opts.failOn, signals);
   const failingAtFirst = findings.filter((f) => f.failing);
   if (opts.allowlist) warnings.push(...applyAllowlist(findings, opts.allowlist, opts.failOn, now()));
+  warnings.push(...unjudged(findings, opts.failOn));
   const lines = new LineFinder(text);
   // Yarn 1 records no roots: package.json's dependencies are looked up by `name@spec`.
   const extraRoots = manifest.pairs.flatMap((p) => [p, { name: p.name, spec: `npm:${p.spec}` }]);

@@ -2,9 +2,9 @@ import { basename, isAbsolute, relative } from 'node:path';
 
 import { ACTION_LABELS, ACTION_MEANING, planActions, type Action, type ActionKind } from './actions.ts';
 import { paint, type Paint } from './color.ts';
-import { allowedText, formatReasons } from './report.ts';
+import { allowedText, cvssText, formatSignals, percent, ratingText } from './report.ts';
 import type { Report } from './scan.ts';
-import { remaining, SUSPECT_THRESHOLD, type FailOn, type Finding } from './score.ts';
+import { limitOf, remaining, SUSPECT_THRESHOLD, type FailOn, type Finding } from './score.ts';
 import { clean } from './text.ts';
 
 /**
@@ -22,7 +22,7 @@ export interface Style {
   color?: boolean;
   /** Columns of the terminal; undefined when it is not one. */
   width?: number;
-  /** Every row, and the points behind every score. */
+  /** Every row, and every advisory and signal behind it. */
   verbose?: boolean;
 }
 
@@ -112,33 +112,33 @@ function others(report: Report, c: Paint, width: number, verbose: boolean): stri
   const shown = verbose ? sorted : sorted.slice(0, Math.max(ROW_LIMIT, accepted.length));
   const names = shown.map((f) => nameOf(f));
   const pad = Math.min(NAME_WIDTH, Math.max(...names.map((n) => n.length)));
-  const lines = [`${c.bold('Does not block')}  ${count(all.length, 'package')}${all.length > 1 ? ', highest score first' : ''}`];
+  const lines = [`${c.bold('Does not block')}  ${count(all.length, 'package')}${all.length > 1 ? ', most serious first' : ''}`];
   shown.forEach((f, i) => {
     const name = names[i] as string;
-    const text = [problem(f), ...allowedText(f), ...(verbose ? points(f) : [])];
-    const prefix = `  ${String(f.score).padStart(3)}  ${name.padEnd(pad)}  `;
-    const indent = ' '.repeat(7 + pad + 2);
+    const text = [problem(f), ...allowedText(f), ...(verbose ? details(f) : [])];
+    const prefix = `  ${name.padEnd(pad)}  `;
+    const indent = ' '.repeat(2 + pad + 2);
     const [first = '', ...rest] = text.flatMap((t) => wrap(clean(t), width - indent.length));
     lines.push(`${prefix}${first}`, ...rest.map((t) => `${indent}${t}`));
   });
   const left = all.length - shown.length;
-  if (left > 0) lines.push(c.dim(`       and ${left} more with lower scores: --verbose shows them all`));
+  if (left > 0) lines.push(c.dim(`  and ${left} less serious: --verbose shows them all`));
   return lines;
 }
 
-/** `4 advisories, worst HIGH, EPSS top 2.4%, fixed in 4.18.0`. */
+/** `4 vulnerabilities, up to CVSS 8.1 HIGH and EPSS 2.3%, fixed in 4.18.0`. */
 function problem(f: Finding): string {
-  const parts = f.signals.map((s) => s.text);
+  const parts = f.signals.length > 0 ? [`${f.signals.map((s) => s.text).join('; ')} (hijack score ${f.hijackScore})`] : [];
   const n = f.advisories.length;
   if (n > 0) {
     const worst = SEVERITIES.find((s) => f.advisories.some((a) => a.severity === s));
-    const known = f.malicious ? 'malware' : n === 1 ? `${worst ? `${worst} ` : ''}vulnerability` : `${n} vulnerabilities${worst ? `, worst ${worst}` : ''}`;
-    const percentile = Math.max(0, ...f.advisories.map((a) => a.epss?.percentile ?? 0));
+    const cvss = f.cvss !== undefined ? cvssText(f.cvss) : worst ? `${worst} (no CVSS score)` : 'no CVSS score';
+    const epss = f.epss !== undefined ? `EPSS ${percent(f.epss)}` : 'no EPSS score';
+    const known = f.malicious ? 'malware' : n === 1 ? `vulnerability, ${cvss}, ${epss}` : `${n} vulnerabilities, up to ${cvss} and ${epss}`;
     parts.push(
       [
         known,
         ...(f.kev ? ['exploited in the wild'] : []),
-        ...(!f.kev && percentile >= 0.9 ? [`likely to be exploited (EPSS top ${((1 - percentile) * 100).toFixed(1)}%)`] : []),
         f.fix ? `fixed in ${f.fix}` : 'no single version fixes it',
       ].join(', '),
     );
@@ -146,9 +146,12 @@ function problem(f: Finding): string {
   return parts.join('; ');
 }
 
-/** The sum behind a score, for --verbose. */
-function points(f: Finding): string[] {
-  return [f.signals, f.reasons].filter((r) => r.length > 0).map((r) => `score: ${formatReasons(r)}`);
+/** The parts of a hijack score, and the rating of each advisory, for --verbose. */
+function details(f: Finding): string[] {
+  return [
+    ...(f.signals.length > 0 ? [`hijack score ${f.hijackScore}: ${formatSignals(f.signals)}`] : []),
+    ...f.advisories.map((a) => `${a.id}: ${ratingText(a)}${a.fix ? `, fixed in ${a.fix}` : ''}`),
+  ];
 }
 
 /** One block per kind of problem, the most serious one last: next to the verdict. */
@@ -182,7 +185,7 @@ interface ActionStyle {
 /**
  * One blocking package: what it is, where it comes from, why it blocks and what to do.
  *
- *   plain-crypto-js@4.2.1  score 60
+ *   plain-crypto-js@4.2.1  hijack score 60
  *     where  package-lock.json:21, comes in through axios@1.14.1
  *     why    published 3 h ago +20
  *            new install script: postinstall "node setup.js" +40
@@ -195,9 +198,10 @@ export function renderAction(a: Action, style: ActionStyle): string[] {
   const f = a.finding;
   const at = style.lockfile !== undefined && f.line !== undefined ? `${linePath(style.lockfile)}:${f.line}` : a.at;
   const where = [...(at === '-' ? [] : [at]), ...(a.via ? [a.via] : [])].join(', ');
-  // Signals add up to the score, so show each part. An advisory's score is a formula: --verbose.
+  // Signals add up to the hijack score, so show each part.
+  const bySignals = a.kind === 'hijack' || a.kind === 'tampered';
   const added = new Map(
-    a.kind === 'hijack' || a.kind === 'tampered' ? f.signals.map((s) => [clean(s.text), s.points] as const) : [],
+    bySignals ? f.signals.map((s) => [clean(s.text), s.points] as const) : [],
   );
   const why = a.why.map((w) => (added.has(w) ? `${w} +${added.get(w)}` : w));
   const steps = a.steps.filter((s) => !style.shared?.includes(s));
@@ -208,21 +212,28 @@ export function renderAction(a: Action, style: ActionStyle): string[] {
       return lines;
     });
   return [
-    `  ${c.bold(a.pkg)}  score ${f.score}`,
+    `  ${c.bold(a.pkg)}${bySignals ? `  hijack score ${f.hijackScore}` : ''}`,
     ...block('where', where ? [where] : []),
     ...block('why', why),
-    ...block('score', style.verbose ? points(f).map((p) => clean(p).replace(/^score: /, '')) : []),
+    ...block('all', style.verbose ? details(f).map((d) => clean(d)) : []),
     ...block('note', allowedText(f)),
     ...block('do', steps),
   ];
 }
 
-const POLICIES: Record<Exclude<FailOn, number>, string> = {
+const POLICIES: Record<'malware' | 'kev' | 'suspect' | 'none', string> = {
   malware: 'blocks malware only',
   kev: 'blocks malware and exploited vulnerabilities',
   suspect: `blocks malware, exploited vulnerabilities and likely takeovers (${SUSPECT_THRESHOLD}+)`,
   none: 'never blocks',
 };
+
+function policyText(failOn: FailOn): string {
+  const limit = limitOf(failOn);
+  if (!limit) return POLICIES[failOn as keyof typeof POLICIES];
+  const what = limit.metric === 'cvss' ? `CVSS ${limit.min} or more` : `an EPSS probability of ${percent(limit.min)} or more`;
+  return `${POLICIES.suspect}, and vulnerabilities with ${what}`;
+}
 
 /** The last lines: the verdict in one sentence, and the rule it follows. */
 function verdict(report: Report, c: Paint, width: number): string[] {
@@ -247,10 +258,9 @@ export function verdictLines(
   extra: readonly string[] = [],
 ): string[] {
   const word = of.failed ? c.red(c.bold('✖ FAIL')) : c.green(c.bold('✔ PASS'));
-  const rule = typeof of.failOn === 'number' ? `blocks any score of ${of.failOn} or more` : POLICIES[of.failOn];
   return [
     `${word}  ${c.bold(text)}${extra.length > 0 ? `; ${extra.join(', ')}` : ''}`,
-    ...hang('        ', `--fail-on ${of.failOn} ${rule}`, width).map((l) => c.dim(l)),
+    ...hang('        ', `--fail-on ${of.failOn} ${policyText(of.failOn)}`, width).map((l) => c.dim(l)),
   ];
 }
 

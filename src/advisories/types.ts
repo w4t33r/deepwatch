@@ -1,7 +1,7 @@
 /** GitHub advisory severity level (OSV `database_specific.severity`). */
 export type GhsaSeverity = 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL';
 
-/** An advisory reduced to the fields deepwatch scores on. */
+/** An advisory reduced to the fields deepwatch uses. */
 export interface Advisory {
   id: string;
   aliases: string[];
@@ -12,7 +12,7 @@ export interface Advisory {
   modified?: string;
   /** GHSA level when the source is GitHub. Absent means "no data", not "low". */
   severity?: GhsaSeverity;
-  /** CVSS vectors as given, e.g. `CVSS:3.1/AV:N/...`. No score is computed yet. */
+  /** CVSS vectors as given, e.g. `CVSS:3.1/AV:N/...`; `cvss.ts` scores them. */
   cvss: string[];
   cwes: string[];
   /** A MAL- advisory, or one tagged CWE-506 (embedded malicious code). */

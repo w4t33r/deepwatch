@@ -7,30 +7,26 @@ import { InputError } from '../src/errors.ts';
 import { renderCsv, summaryLine } from '../src/report.ts';
 import { renderReport } from '../src/terminal.ts';
 import type { Report } from '../src/scan.ts';
-import type { Finding, ScoredAdvisory } from '../src/score.ts';
+import type { Finding, RatedAdvisory } from '../src/score.ts';
 import type { Signal } from '../src/types.ts';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
-const adv = (id: string, score: number, over: Partial<ScoredAdvisory> = {}): ScoredAdvisory => ({
+const adv = (id: string, over: Partial<RatedAdvisory> = {}): RatedAdvisory => ({
   id,
   cves: [],
   malicious: false,
-  score,
-  reasons: [{ text: id, points: score }],
   ...over,
 });
-const kev = { kev: { dateAdded: '2026-01-01', knownRansomware: false } } as Partial<ScoredAdvisory>;
+const kev = { kev: { dateAdded: '2026-01-01', knownRansomware: false } } as Partial<RatedAdvisory>;
 const sig = (code: Signal['code'], points: number, url?: string): Signal => ({ code, text: code, points, ...(url && { url }) });
 
-function finding(advisories: ScoredAdvisory[], signals: Signal[] = []): Finding {
+function finding(advisories: RatedAdvisory[], signals: Signal[] = []): Finding {
   const hijackScore = signals.reduce((sum, s) => sum + s.points, 0);
   return {
     name: 'lib',
     version: '1.0.0',
     dev: false,
     paths: ['node_modules/lib'],
-    score: Math.max(advisories[0]?.score ?? 0, hijackScore),
-    reasons: advisories[0]?.reasons ?? [],
     signals,
     hijackScore,
     malicious: advisories.some((a) => a.malicious),
@@ -95,13 +91,13 @@ describe('parseAllowlist', () => {
 describe('applyAllowlist', () => {
   it('takes an advisory out of the verdict, by its id or its CVE, and keeps it in the report', () => {
     for (const id of ['GHSA-1', 'CVE-2026-1']) {
-      const f = finding([adv('GHSA-1', 65, { ...kev, cves: ['CVE-2026-1'] })]);
+      const f = finding([adv('GHSA-1', { ...kev, cves: ['CVE-2026-1'] })]);
       assert.deepEqual(applyAllowlist([f], [entry([id])], 'suspect', NOW), []);
       assert.equal(f.failing, false);
-      assert.equal(f.score, 65);
+      assert.equal(f.advisories.length, 1);
       assert.deepEqual(f.allowed, [{ id: 'GHSA-1', reason: 'not reachable', expires: '2027-01-31' }]);
       const text = renderReport(report(f));
-      assert.match(text, /\n   65  .*\n +allowed until 2027-01-31 \(not reachable\): GHSA-1\n/);
+      assert.match(text, /\n  lib@1\.0\.0  vulnerability, [^]*\n +allowed until 2027-01-31 \(not reachable\): GHSA-1\n/);
       assert.match(text, /✔ PASS  nothing blocks this install \(.*\); 1 accepted by the allowlist\n/);
       assert.match(summaryLine(report(f)), /, 1 allowed, 0 at --fail-on suspect: PASS$/);
       assert.match(renderCsv(report(f)), /allowed until 2027-01-31 \(not reachable\): GHSA-1/);
@@ -109,7 +105,7 @@ describe('applyAllowlist', () => {
   });
 
   it('still fails on what is not listed, and advises only about that', () => {
-    const f = finding([adv('GHSA-1', 65, kev), adv('GHSA-2', 60, { ...kev, fix: '1.0.2' })]);
+    const f = finding([adv('GHSA-1', kev), adv('GHSA-2', { ...kev, fix: '1.0.2' })]);
     applyAllowlist([f], [entry(['GHSA-1'])], 'suspect', NOW);
     assert.equal(f.failing, true);
     const [action] = planActions(report(f));
@@ -119,21 +115,24 @@ describe('applyAllowlist', () => {
     assert.equal(f.failing, false, 'two entries add up');
   });
 
-  it('judges the points that are left, also for a score policy', () => {
+  it('judges the points that are left, and the advisories for a cvss policy', () => {
     const signals = () => [sig('fresh', 20), sig('new-install-script', 40)];
     const f = finding([], signals());
     applyAllowlist([f], [entry(['new-install-script'])], 'suspect', NOW);
     assert.equal(f.failing, false);
-    const g = finding([], signals());
-    applyAllowlist([g], [entry(['new-install-script'])], 20, NOW);
+    const cvss = (score: number) => ({ cvss: { score, version: '3.1' as const, vector: '' } });
+    const g = finding([adv('GHSA-1', cvss(9.8)), adv('GHSA-2', cvss(5))]);
+    applyAllowlist([g], [entry(['GHSA-1'])], 'cvss:7', NOW);
+    assert.equal(g.failing, false);
+    applyAllowlist([g], [entry(['GHSA-1'])], 'cvss:5', NOW);
     assert.equal(g.failing, true);
   });
 
   it('holds through its last day, and not after', () => {
-    const last = finding([adv('GHSA-1', 65, kev)]);
+    const last = finding([adv('GHSA-1', kev)]);
     applyAllowlist([last], [entry(['GHSA-1'], { expires: '2026-12-20' })], 'suspect', NOW);
     assert.equal(last.failing, false);
-    const late = finding([adv('GHSA-1', 65, kev)]);
+    const late = finding([adv('GHSA-1', kev)]);
     const warnings = applyAllowlist([late], [entry(['GHSA-1'], { expires: '2026-12-19' })], 'suspect', NOW);
     assert.equal(late.failing, true);
     assert.equal(late.allowed, undefined);
@@ -141,7 +140,7 @@ describe('applyAllowlist', () => {
   });
 
   it('never allows malware or a version npm removed', () => {
-    const f = finding([adv('MAL-1', 100, { malicious: true, cves: ['CVE-2026-9'] })], [sig('removed', 60)]);
+    const f = finding([adv('MAL-1', { malicious: true, cves: ['CVE-2026-9'] })], [sig('removed', 60)]);
     const warnings = applyAllowlist([f], [entry(['MAL-1', 'CVE-2026-9', 'removed'])], 'suspect', NOW);
     assert.equal(f.failing, true);
     assert.equal(f.allowed, undefined);
@@ -162,7 +161,7 @@ describe('applyAllowlist', () => {
   });
 
   it('says when an entry matches nothing: another version, or no longer reported', () => {
-    const f = finding([adv('GHSA-1', 65, kev)]);
+    const f = finding([adv('GHSA-1', kev)]);
     assert.deepEqual(applyAllowlist([f], [entry(['GHSA-1'], { package: 'lib@1.0.1' }), entry(['GHSA-9'])], 'suspect', NOW), [
       'allowlist: lib@1.0.1: GHSA-1 matches nothing now: remove it from the allowlist',
       'allowlist: lib@1.0.0: GHSA-9 matches nothing now: remove it from the allowlist',

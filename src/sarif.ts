@@ -4,8 +4,9 @@ import { pathToFileURL } from 'node:url';
 
 import { actionFor } from './actions.ts';
 import { md, repoPath } from './github.ts';
+import { ratingText } from './report.ts';
 import type { Report } from './scan.ts';
-import { isFailing, remaining, SUSPECT_THRESHOLD, type FailOn, type Finding, type ScoredAdvisory } from './score.ts';
+import { isFailing, remaining, SUSPECT_THRESHOLD, type FailOn, type Finding, type RatedAdvisory } from './score.ts';
 import { clean } from './text.ts';
 import type { Signal, SignalCode } from './types.ts';
 
@@ -104,7 +105,7 @@ export function toSarif(report: Report, workspace: string, cwd: string): { sarif
     }
     const f = p.finding;
     const startLine = f.line ?? 1;
-    const action = actionFor(f, report.lockfile);
+    const action = actionFor(f, report);
     const text = [
       `${f.name}@${f.version}${f.dev ? ' (dev)' : ''}: ${p.text}.`,
       ...(action.via ? [`It ${action.via.startsWith('comes') ? '' : 'is '}${action.via}.`] : []),
@@ -159,9 +160,11 @@ interface Problem {
 }
 
 function problemsOf(f: Finding, failOn: FailOn): Problem[] {
-  const fails = (part: { malicious?: boolean; kev?: boolean; score: number; hijackScore?: number }) =>
-    isFailing({ malicious: false, kev: false, hijackScore: 0, ...part }, failOn);
-  const bySignals = fails({ score: f.hijackScore, hijackScore: f.hijackScore });
+  const fails = (part: { hijackScore: number } | RatedAdvisory) =>
+    'hijackScore' in part
+      ? isFailing({ malicious: false, kev: false, hijackScore: part.hijackScore, advisories: [] }, failOn)
+      : isFailing({ malicious: part.malicious, kev: part.kev !== undefined, hijackScore: 0, advisories: [part] }, failOn);
+  const bySignals = fails({ hijackScore: f.hijackScore });
   // Strong signals count under any policy: `--fail-on none` is a way to only report.
   const strong = bySignals || f.hijackScore >= SUSPECT_THRESHOLD;
   const signals = f.signals.filter((s) => strong || s.code.startsWith('lockfile-'));
@@ -176,8 +179,8 @@ function problemsOf(f: Finding, failOn: FailOn): Problem[] {
     ...f.advisories.map((a): Problem => ({
       finding: f,
       rule: advisoryRule(a),
-      level: fails({ malicious: a.malicious, kev: a.kev !== undefined, score: a.score }) ? 'error' : 'warning',
-      text: `${a.summary ?? 'known vulnerability'} (${a.id})`,
+      level: fails(a) ? 'error' : 'warning',
+      text: `${a.summary ?? 'known vulnerability'} (${a.id}; ${ratingText(a)})`,
       ...(a.fix !== undefined && { fix: a.fix }),
     })),
   ];
@@ -191,12 +194,12 @@ function signalRule(s: Signal): Rule {
   return rule(s.code, title, severity, helpUri, text, ['security', 'supply-chain']);
 }
 
-function advisoryRule(a: ScoredAdvisory): Rule {
-  const severity = a.malicious ? 10 : a.kev ? 9.5 : a.severity ? ADVISORY_SEVERITY[a.severity] : 5;
+function advisoryRule(a: RatedAdvisory): Rule {
+  const severity = a.malicious ? 10 : a.cvss?.score ?? (a.severity ? ADVISORY_SEVERITY[a.severity] : 5);
   const title = clean(a.summary ?? a.id, 200) || a.id;
   const cves = a.cves.length > 0 ? ` (${a.cves.join(', ')})` : '';
   const helpUri = `https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`;
-  return rule(a.id, title, severity, helpUri, `${title}${cves}.`, ['security', a.malicious ? 'malware' : 'vulnerability']);
+  return rule(a.id, title, severity, helpUri, `${title}${cves}.`, ['security', a.malicious ? 'malware' : 'vulnerability', ...(a.kev ? ['cisa-kev'] : [])]);
 }
 
 function rule(id: string, title: string, severity: number, helpUri: string, text: string, tags: string[]): Rule {

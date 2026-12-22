@@ -46,7 +46,7 @@
     "gen:popular": "node scripts/gen-popular.js"
   },
   "devDependencies": {
-    "@types/node": "24.19.5",
+    "@types/node": "26.6.12",
     "npm-high-impact": "1.14.0",
     "typescript": "7.1.2"
   }

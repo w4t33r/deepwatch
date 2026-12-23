@@ -21,5 +21,9 @@ updates:
     groups:
       dev:
         patterns: ['*']
+    ignore:
+      # The types must match the oldest supported Node ("engines").
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     commit-message:
       prefix: build
